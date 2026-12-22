@@ -76,12 +76,14 @@ fun clipOf(o: JSONObject) = Clip(
 
 object Store {
     private fun prefs(c: Context) = c.getSharedPreferences("project", Context.MODE_PRIVATE)
-    fun save(c: Context, clips: List<Clip>) =
-        prefs(c).edit().putString("clips", JSONArray(clips.map { it.json() }).toString()).apply()
-    fun load(c: Context): List<Clip> = runCatching {
-        val a = JSONArray(prefs(c).getString("clips", "[]"))
+    fun ids(c: Context) = prefs(c).all.keys.filter { it.startsWith("p_") }.map { it.drop(2) }.sortedDescending()
+    fun save(c: Context, id: String, clips: List<Clip>) =
+        prefs(c).edit().putString("p_$id", JSONArray(clips.map { it.json() }).toString()).apply()
+    fun load(c: Context, id: String): List<Clip> = runCatching {
+        val a = JSONArray(prefs(c).getString("p_$id", "[]"))
         List(a.length()) { clipOf(a.getJSONObject(it)) }
     }.getOrDefault(emptyList())
+    fun delete(c: Context, id: String) = prefs(c).edit().remove("p_$id").apply()
 }
 
 fun composition(clips: List<Clip>, short: Int, vertical: Boolean): Composition {

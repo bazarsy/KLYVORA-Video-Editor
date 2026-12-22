@@ -42,13 +42,19 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import java.io.File
 import java.util.Locale
 
-fun t(ar: String, en: String) = if (Locale.getDefault().language == "ar") ar else en
 
 class Editor(app: Application) : AndroidViewModel(app) {
-    var clips by mutableStateOf(Store.load(app)); private set
+    var clips by mutableStateOf(emptyList<Clip>()); private set
+    var project by mutableStateOf<String?>(null); private set
+    fun open(id: String) {
+        clips = Store.load(getApplication(), id); undo.clear(); redo.clear(); selected = 0; message = ""; result = null; project = id
+    }
+    fun close() { if (progress == null) project = null }
     var selected by mutableIntStateOf(0)
     var progress by mutableStateOf<Int?>(null)
     var message by mutableStateOf("")
@@ -60,7 +66,7 @@ class Editor(app: Application) : AndroidViewModel(app) {
     val canRedo get() = redo.isNotEmpty()
 
     private fun set(list: List<Clip>) {
-        clips = list; selected = selected.coerceIn(0, maxOf(0, list.lastIndex)); Store.save(getApplication(), list)
+        clips = list; selected = selected.coerceIn(0, maxOf(0, list.lastIndex)); project?.let { Store.save(getApplication(), it, list) }
     }
     fun commit(list: List<Clip>) { if (list != clips) { undo.add(clips); redo.clear(); set(list) } }
     fun change(f: (Clip) -> Clip) = commit(clips.mapIndexed { i, c -> if (i == selected) f(c) else c })
@@ -130,7 +136,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(darkColorScheme(primary = Color(0xFF8B5CF6), secondary = Color(0xFF38BDF8),
                 background = Color.Black, surface = Color.Black)) {
-                Surface(Modifier.fillMaxSize()) { Screen(vm) }
+                Surface(Modifier.fillMaxSize()) { App(vm) }
             }
         }
     }
@@ -159,7 +165,10 @@ fun Adjust(label: String, value: Float, range: ClosedFloatingPointRange<Float>, 
 }
 
 @Composable
-fun Thumb(c: Clip, on: Boolean, onClick: () -> Unit) {
+fun Thumb(c: Clip, on: Boolean, onTrim: ((Long, Long) -> Unit)? = null, onClick: () -> Unit) {
+    var from by remember(c) { mutableLongStateOf(c.start) }
+    var to by remember(c) { mutableLongStateOf(c.end) }
+    val density = androidx.compose.ui.platform.LocalDensity.current.density
     val context = LocalContext.current
     val image by produceState<ImageBitmap?>(null, c.uri, c.start) {
         value = withContext(Dispatchers.IO) {
@@ -171,11 +180,22 @@ fun Thumb(c: Clip, on: Boolean, onClick: () -> Unit) {
             }.also { r.release() }.getOrNull()
         }
     }
-    Box(Modifier.width(((c.end - c.start) / c.speed / 80).coerceIn(72f, 260f).dp).height(56.dp)
+    Box(Modifier.width(((to - from) / c.speed / 40).coerceIn(72f, 600f).dp).height(56.dp)
         .clip(RoundedCornerShape(8.dp)).background(Panel)
         .border(2.dp, if (on) Color.White else Color.Transparent, RoundedCornerShape(8.dp)).clickable(onClick = onClick)) {
         image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-        Text("%.1fs".format((c.end - c.start) / 1000f / c.speed), Modifier.align(Alignment.BottomStart).padding(4.dp), fontSize = 10.sp)
+        Text("%.1fs".format((to - from) / 1000f / c.speed), Modifier.align(Alignment.BottomCenter).padding(4.dp), fontSize = 10.sp)
+        if (on && onTrim != null) listOf(true, false).forEach { left ->
+            Box(Modifier.align(if (left) Alignment.CenterStart else Alignment.CenterEnd).width(24.dp).fillMaxHeight()
+                .background(Color.White).pointerInput(c) {
+                    detectHorizontalDragGestures(onDragEnd = { onTrim(from, to) }, onDragCancel = { from = c.start; to = c.end }) { change, dx ->
+                        change.consume()
+                        val ms = (dx / density * 40 * c.speed).toLong()
+                        if (left) from = (from + ms).coerceIn(0L, maxOf(0L, to - 200))
+                        else to = (to + ms).coerceIn(minOf(c.duration, from + 200), c.duration)
+                    }
+                }, Alignment.Center) { Text(if (left) "‹" else "›", color = Color.Black, fontSize = 20.sp) }
+        }
     }
 }
 
@@ -238,6 +258,7 @@ fun Screen(vm: Editor) {
 
     Column(Modifier.fillMaxSize().systemBarsPadding().padding(10.dp), Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton({ vm.close() }, enabled = !busy) { Text("⌂", fontSize = 22.sp) }
             Column(Modifier.weight(1f)) {
                 Text("KLYVORA", color = Color(0xFF38BDF8), fontSize = 20.sp)
                 Text("تطوير حمزة عامر هاشم", color = Color(0xFF8B5CF6), fontSize = 11.sp)
@@ -274,9 +295,13 @@ fun Screen(vm: Editor) {
                 valueRange = 0f..(clip.end - clip.start).toFloat().coerceAtLeast(1f))
             Text("%.1f".format(position / 1000f), fontSize = 12.sp)
         }
-        Line {
-            vm.clips.forEachIndexed { i, c -> Thumb(c, i == vm.selected) { vm.selected = i } }
-            Tool("＋", t("إضافة", "Add")) { add() }
+        CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
+            Line {
+                vm.clips.forEachIndexed { i, c ->
+                    key(i) { Thumb(c, i == vm.selected, { a, b -> vm.change { it.copy(start = a, end = b) } }) { vm.selected = i } }
+                }
+                Tool("＋", t("إضافة", "Add")) { add() }
+            }
         }
         Column(Modifier.fillMaxWidth().height(150.dp).verticalScroll(rememberScrollState())) {
             when (tab) {
@@ -335,7 +360,7 @@ fun Screen(vm: Editor) {
                     Line {
                         listOf(480, 720, 1080).forEach { q -> Tool("▣", "${q}p", short == q) { short = q } }
                         Tool("📱", if (vertical) "9:16" else "16:9") { vertical = !vertical }
-                        Tool("✚", t("مشروع جديد", "New")) { vm.commit(emptyList()) }
+                        Tool("🌐", if (lang == "ar") "English" else "العربية") { setLang(context, if (lang == "ar") "en" else "ar") }
                     }
                     Text("KLYVORA Video Editor — Created by Hamza Amer Hashem (حمزة عامر هاشم) — Free & Offline", fontSize = 11.sp)
                 }
