@@ -18,12 +18,14 @@ data class Clip(
     val uri: String, val duration: Long, val start: Long = 0, val end: Long = duration,
     val speed: Float = 1f, val rotation: Float = 0f, val flip: Boolean = false, val mute: Boolean = false,
     val brightness: Float = 0f, val contrast: Float = 0f, val saturation: Float = 0f,
-    val gray: Boolean = false, val text: String = ""
+    val gray: Boolean = false, val text: String = "",
+    val filter: String = "", val strength: Float = 1f
 ) {
     fun json() = JSONObject().put("uri", uri).put("duration", duration).put("start", start).put("end", end)
         .put("speed", speed.toDouble()).put("rotation", rotation.toDouble()).put("flip", flip).put("mute", mute)
         .put("brightness", brightness.toDouble()).put("contrast", contrast.toDouble())
         .put("saturation", saturation.toDouble()).put("gray", gray).put("text", text)
+        .put("filter", filter).put("strength", strength.toDouble())
 
     fun mediaItem() = MediaItem.Builder().setUri(Uri.parse(uri)).setClippingConfiguration(
         MediaItem.ClippingConfiguration.Builder().setStartPositionMs(start).setEndPositionMs(end).build()
@@ -37,6 +39,14 @@ data class Clip(
         if (contrast != 0f) list += Contrast(contrast)
         if (saturation != 0f) list += HslAdjustment.Builder().adjustSaturation(saturation).build()
         if (gray) list += RgbFilter.createGrayscaleFilter()
+        FILTERS.find { it.name == filter }?.let { f ->
+            val k = strength
+            list += RgbAdjustment.Builder().setRedScale(1f + (f.r - 100) / 100f * k)
+                .setGreenScale(1f + (f.g - 100) / 100f * k).setBlueScale(1f + (f.bl - 100) / 100f * k).build()
+            if (f.b != 0) list += Brightness(f.b / 100f * k)
+            if (f.c != 0) list += Contrast(f.c / 100f * k)
+            if (f.s != 0) list += HslAdjustment.Builder().adjustSaturation(f.s * k).build()
+        }
         return list
     }
 
@@ -53,7 +63,8 @@ fun clipOf(o: JSONObject) = Clip(
     o.getString("uri"), o.getLong("duration"), o.getLong("start"), o.getLong("end"),
     o.getDouble("speed").toFloat(), o.getDouble("rotation").toFloat(), o.getBoolean("flip"), o.getBoolean("mute"),
     o.getDouble("brightness").toFloat(), o.getDouble("contrast").toFloat(), o.getDouble("saturation").toFloat(),
-    o.getBoolean("gray"), o.getString("text")
+    o.getBoolean("gray"), o.getString("text"),
+    o.optString("filter", ""), o.optDouble("strength", 1.0).toFloat()
 )
 
 object Store {

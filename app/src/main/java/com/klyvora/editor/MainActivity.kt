@@ -155,6 +155,7 @@ fun Screen(vm: Editor) {
     }
     DisposableEffect(player) { onDispose { player?.release() } }
     LaunchedEffect(busy) { while (busy) { vm.poll(); delay(500) } }
+    var tab by remember { mutableIntStateOf(0) }
     val activity = context as ComponentActivity
     DisposableEffect(player) {
         val o = androidx.lifecycle.LifecycleEventObserver { _, e ->
@@ -172,8 +173,8 @@ fun Screen(vm: Editor) {
             Btn(t("مشروع جديد", "New"), !busy) { vm.commit(emptyList()) }
         }
         if (player != null) key(player) {
-            AndroidView({ PlayerView(it).apply { this.player = player } }, Modifier.fillMaxWidth().height(240.dp))
-        }
+            AndroidView({ PlayerView(it).apply { this.player = player } }, Modifier.fillMaxWidth().weight(1f))
+        } else Spacer(Modifier.weight(1f))
         Line {
             vm.clips.forEachIndexed { i, c ->
                 FilterChip(i == vm.selected, { vm.selected = i },
@@ -191,7 +192,8 @@ fun Screen(vm: Editor) {
             context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("video/mp4")
                 .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
         } }
-        if (clip != null && !busy) Column(Modifier.verticalScroll(rememberScrollState())) {
+        if (clip != null && !busy) {
+            Column(Modifier.height(190.dp).verticalScroll(rememberScrollState())) {
             fun move(d: Int) {
                 val j = vm.selected + d
                 if (j in vm.clips.indices) {
@@ -199,6 +201,8 @@ fun Screen(vm: Editor) {
                     vm.selected = j
                 }
             }
+            when (tab) {
+            0 -> {
             Line {
                 Btn(t("قسم", "Split")) {
                     val at = clip.start + (player?.currentPosition ?: 0)
@@ -220,28 +224,57 @@ fun Screen(vm: Editor) {
                     else trim = clip.start.toFloat()..clip.end.toFloat()
                 })
             Line {
-                listOf(0.25f, 0.5f, 1f, 2f, 4f).forEach { s ->
-                    FilterChip(clip.speed == s, { vm.change { it.copy(speed = s) } }, { Text("${s}x") })
-                }
-            }
-            Line {
                 Btn(t("تدوير", "Rotate")) { vm.change { it.copy(rotation = (it.rotation + 90) % 360) } }
                 Btn(t("قلب", "Flip")) { vm.change { it.copy(flip = !it.flip) } }
                 FilterChip(clip.mute, { vm.change { it.copy(mute = !it.mute) } }, { Text(t("كتم", "Mute")) })
                 FilterChip(clip.gray, { vm.change { it.copy(gray = !it.gray) } }, { Text(t("أبيض وأسود", "B&W")) })
             }
+            }
+            1 -> {
+            Line {
+                FilterChip(clip.filter == "", { vm.change { it.copy(filter = "") } }, { Text(t("بدون", "None")) })
+                FILTERS.forEach { f ->
+                    FilterChip(clip.filter == f.name, { vm.change { it.copy(filter = f.name) } }, { Text(f.name) })
+                }
+            }
+            Adjust(t("شدة الفلتر", "Intensity"), clip.strength, 0f..1f) { x -> vm.change { it.copy(strength = x) } }
+            Btn(t("طبّق على كل المقاطع", "Apply to all")) {
+                vm.commit(vm.clips.map { it.copy(filter = clip.filter, strength = clip.strength) })
+            }
+            }
+            2 -> {
+            Line {
+                listOf(0.25f, 0.5f, 1f, 2f, 4f).forEach { s ->
+                    FilterChip(clip.speed == s, { vm.change { it.copy(speed = s) } }, { Text("${s}x") })
+                }
+            }
+            }
+            3 -> {
             Adjust(t("السطوع", "Brightness"), clip.brightness, -0.5f..0.5f) { x -> vm.change { it.copy(brightness = x) } }
             Adjust(t("التباين", "Contrast"), clip.contrast, -0.8f..0.8f) { x -> vm.change { it.copy(contrast = x) } }
             Adjust(t("التشبع", "Saturation"), clip.saturation, -100f..100f) { x -> vm.change { it.copy(saturation = x) } }
+            }
+            4 -> {
             var text by remember(clip) { mutableStateOf(clip.text) }
             OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text(t("نص على المقطع", "Clip text")) })
             Btn(t("تطبيق النص", "Apply text")) { vm.change { it.copy(text = text) } }
+            }
+            5 -> {
             Line {
                 listOf(480, 720, 1080).forEach { p -> FilterChip(short == p, { short = p }, { Text("${p}p") }) }
                 FilterChip(vertical, { vertical = !vertical }, { Text(if (vertical) "9:16" else "16:9") })
             }
             Button({ vm.export(short, vertical) }, Modifier.fillMaxWidth()) { Text(t("تصدير MP4", "Export MP4")) }
             Text("KLYVORA Video Editor 1.0.0 — Created by Hamza Amer Hashem (حمزة عامر هاشم) — Free & Offline — Open Source")
+            }
+            }
+            }
+            Line {
+                listOf(t("تحرير", "Edit"), t("فلاتر", "Filters"), t("السرعة", "Speed"), t("الألوان", "Adjust"),
+                    t("النص", "Text"), t("تصدير", "Export")).forEachIndexed { i, n ->
+                    FilterChip(tab == i, { tab = i }, { Text(n) })
+                }
+            }
         }
     }
 }
