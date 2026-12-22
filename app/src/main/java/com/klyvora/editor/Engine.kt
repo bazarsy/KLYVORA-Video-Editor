@@ -1,0 +1,82 @@
+package com.klyvora.editor
+
+import android.content.Context
+import android.net.Uri
+import android.text.SpannableString
+import android.text.style.AbsoluteSizeSpan
+import android.text.style.ForegroundColorSpan
+import androidx.media3.common.Effect
+import androidx.media3.common.MediaItem
+import androidx.media3.common.audio.SonicAudioProcessor
+import androidx.media3.effect.*
+import androidx.media3.transformer.*
+import com.google.common.collect.ImmutableList
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class Clip(
+    val uri: String, val duration: Long, val start: Long = 0, val end: Long = duration,
+    val speed: Float = 1f, val rotation: Float = 0f, val flip: Boolean = false, val mute: Boolean = false,
+    val brightness: Float = 0f, val contrast: Float = 0f, val saturation: Float = 0f,
+    val gray: Boolean = false, val text: String = ""
+) {
+    fun json() = JSONObject().put("uri", uri).put("duration", duration).put("start", start).put("end", end)
+        .put("speed", speed.toDouble()).put("rotation", rotation.toDouble()).put("flip", flip).put("mute", mute)
+        .put("brightness", brightness.toDouble()).put("contrast", contrast.toDouble())
+        .put("saturation", saturation.toDouble()).put("gray", gray).put("text", text)
+
+    fun mediaItem() = MediaItem.Builder().setUri(Uri.parse(uri)).setClippingConfiguration(
+        MediaItem.ClippingConfiguration.Builder().setStartPositionMs(start).setEndPositionMs(end).build()
+    ).build()
+
+    fun videoEffects(): MutableList<Effect> {
+        val list = mutableListOf<Effect>()
+        if (rotation != 0f || flip) list += ScaleAndRotateTransformation.Builder()
+            .setScale(if (flip) -1f else 1f, 1f).setRotationDegrees(rotation).build()
+        if (brightness != 0f) list += Brightness(brightness)
+        if (contrast != 0f) list += Contrast(contrast)
+        if (saturation != 0f) list += HslAdjustment.Builder().adjustSaturation(saturation).build()
+        if (gray) list += RgbFilter.createGrayscaleFilter()
+        return list
+    }
+
+    fun textEffect(): Effect? {
+        if (text.isBlank()) return null
+        val s = SpannableString(text)
+        s.setSpan(AbsoluteSizeSpan(64), 0, s.length, 0)
+        s.setSpan(ForegroundColorSpan(android.graphics.Color.WHITE), 0, s.length, 0)
+        return OverlayEffect(ImmutableList.of<TextureOverlay>(TextOverlay.createStaticTextOverlay(s)))
+    }
+}
+
+fun clipOf(o: JSONObject) = Clip(
+    o.getString("uri"), o.getLong("duration"), o.getLong("start"), o.getLong("end"),
+    o.getDouble("speed").toFloat(), o.getDouble("rotation").toFloat(), o.getBoolean("flip"), o.getBoolean("mute"),
+    o.getDouble("brightness").toFloat(), o.getDouble("contrast").toFloat(), o.getDouble("saturation").toFloat(),
+    o.getBoolean("gray"), o.getString("text")
+)
+
+object Store {
+    private fun prefs(c: Context) = c.getSharedPreferences("project", Context.MODE_PRIVATE)
+    fun save(c: Context, clips: List<Clip>) =
+        prefs(c).edit().putString("clips", JSONArray(clips.map { it.json() }).toString()).apply()
+    fun load(c: Context): List<Clip> = runCatching {
+        val a = JSONArray(prefs(c).getString("clips", "[]"))
+        List(a.length()) { clipOf(a.getJSONObject(it)) }
+    }.getOrDefault(emptyList())
+}
+
+fun composition(clips: List<Clip>, short: Int, vertical: Boolean): Composition {
+    val long = short * 16 / 9 / 2 * 2
+    val items = clips.map { c ->
+        val video = c.videoEffects()
+        video += Presentation.createForWidthAndHeight(
+            if (vertical) short else long, if (vertical) long else short, Presentation.LAYOUT_SCALE_TO_FIT)
+        c.textEffect()?.let { video += it }
+        val audio = SonicAudioProcessor().apply { setSpeed(c.speed) }
+        if (c.speed != 1f) video += SpeedChangeEffect(c.speed)
+        EditedMediaItem.Builder(c.mediaItem()).setRemoveAudio(c.mute)
+            .setEffects(Effects(if (c.speed != 1f) listOf(audio) else emptyList(), video)).build()
+    }
+    return Composition.Builder(EditedMediaItemSequence(items)).experimentalSetForceAudioTrack(true).build()
+}
