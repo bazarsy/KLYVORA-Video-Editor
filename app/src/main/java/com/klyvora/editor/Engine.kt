@@ -20,16 +20,17 @@ data class Clip(
     val brightness: Float = 0f, val contrast: Float = 0f, val saturation: Float = 0f,
     val gray: Boolean = false, val text: String = "",
     val filter: String = "", val strength: Float = 1f,
-    val fx: String = "", val fxAmount: Float = 0.4f, val fxSpeed: Float = 1f
+    val fx: String = "", val fxAmount: Float = 0.4f, val fxSpeed: Float = 1f, val image: Boolean = false
 ) {
     fun json() = JSONObject().put("uri", uri).put("duration", duration).put("start", start).put("end", end)
         .put("speed", speed.toDouble()).put("rotation", rotation.toDouble()).put("flip", flip).put("mute", mute)
         .put("brightness", brightness.toDouble()).put("contrast", contrast.toDouble())
         .put("saturation", saturation.toDouble()).put("gray", gray).put("text", text)
         .put("filter", filter).put("strength", strength.toDouble())
-        .put("fx", fx).put("fxAmount", fxAmount.toDouble()).put("fxSpeed", fxSpeed.toDouble())
+        .put("fx", fx).put("fxAmount", fxAmount.toDouble()).put("fxSpeed", fxSpeed.toDouble()).put("image", image)
 
-    fun mediaItem() = MediaItem.Builder().setUri(Uri.parse(uri)).setClippingConfiguration(
+    fun mediaItem() = if (image) MediaItem.Builder().setUri(Uri.parse(uri)).setImageDurationMs(end - start).build()
+        else MediaItem.Builder().setUri(Uri.parse(uri)).setClippingConfiguration(
         MediaItem.ClippingConfiguration.Builder().setStartPositionMs(start).setEndPositionMs(end).build()
     ).build()
 
@@ -70,7 +71,7 @@ fun clipOf(o: JSONObject) = Clip(
     o.getDouble("brightness").toFloat(), o.getDouble("contrast").toFloat(), o.getDouble("saturation").toFloat(),
     o.getBoolean("gray"), o.getString("text"),
     o.optString("filter", ""), o.optDouble("strength", 1.0).toFloat(),
-    o.optString("fx", ""), o.optDouble("fxAmount", 0.4).toFloat(), o.optDouble("fxSpeed", 1.0).toFloat()
+    o.optString("fx", ""), o.optDouble("fxAmount", 0.4).toFloat(), o.optDouble("fxSpeed", 1.0).toFloat(), o.optBoolean("image", false)
 )
 
 object Store {
@@ -93,7 +94,9 @@ fun composition(clips: List<Clip>, short: Int, vertical: Boolean): Composition {
         c.textEffect()?.let { video += it }
         val audio = SonicAudioProcessor().apply { setSpeed(c.speed) }
         if (c.speed != 1f) video += SpeedChangeEffect(c.speed)
-        EditedMediaItem.Builder(c.mediaItem()).setRemoveAudio(c.mute)
+        EditedMediaItem.Builder(c.mediaItem()).setRemoveAudio(c.mute && !c.image)
+            .apply { if (c.image) { setDurationUs((c.end - c.start) * 1000); setFrameRate(30) } }
+           
             .setEffects(Effects(if (c.speed != 1f) listOf(audio) else emptyList(), video)).build()
     }
     return Composition.Builder(EditedMediaItemSequence(items)).experimentalSetForceAudioTrack(true).build()

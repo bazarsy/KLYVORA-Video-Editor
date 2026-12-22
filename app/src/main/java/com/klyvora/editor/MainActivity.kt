@@ -70,14 +70,16 @@ class Editor(app: Application) : AndroidViewModel(app) {
     fun import(uris: List<Uri>) {
         val app = getApplication<Application>()
         val added = uris.mapNotNull { uri -> runCatching {
-            app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            runCatching { app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            if (app.contentResolver.getType(uri)?.startsWith("image") == true)
+                return@runCatching Clip(uri.toString(), 10000, end = 3000, image = true)
             val r = MediaMetadataRetriever()
             try {
                 r.setDataSource(app, uri)
                 Clip(uri.toString(), r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toLong())
             } finally { r.release() }
-        }.getOrNull() }
-        if (added.size < uris.size) message = t("تعذّر فتح بعض الملفات", "Some files could not be opened")
+        }.onFailure { message = "${it.javaClass.simpleName}: ${it.message}" }.getOrNull() }
+        if (added.size < uris.size) message = t("تعذّر فتح بعض الملفات", "Some files could not be opened") + " " + message
         commit(clips + added)
     }
 
@@ -161,6 +163,7 @@ fun Thumb(c: Clip, on: Boolean, onClick: () -> Unit) {
     val context = LocalContext.current
     val image by produceState<ImageBitmap?>(null, c.uri, c.start) {
         value = withContext(Dispatchers.IO) {
+            if (c.image) return@withContext loadImage(context, c.uri, 200)?.asImageBitmap()
             val r = MediaMetadataRetriever()
             runCatching {
                 r.setDataSource(context, Uri.parse(c.uri))
@@ -176,11 +179,37 @@ fun Thumb(c: Clip, on: Boolean, onClick: () -> Unit) {
     }
 }
 
+fun loadImage(context: Context, uri: String, max: Int) = runCatching {
+    android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(context.contentResolver, Uri.parse(uri))) { d, info, _ ->
+        d.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+        d.setTargetSampleSize(maxOf(1, maxOf(info.size.width, info.size.height) / max))
+    }
+}.getOrNull()
+
+@Composable
+fun Photo(c: Clip) {
+    val context = LocalContext.current
+    val bmp = remember(c.uri) { loadImage(context, c.uri, 1000) } ?: return
+    var layer by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(c.fx, c.fxAmount, c.fxSpeed) {
+        layer = null
+        if (c.fx.isEmpty()) return@LaunchedEffect
+        val p = Particles(c.fx, c.fxAmount, c.fxSpeed)
+        p.configure(androidx.media3.common.util.Size(bmp.width, bmp.height))
+        var us = 0L
+        while (true) { layer = p.getBitmap(us).asImageBitmap(); us += 50_000; delay(50) }
+    }
+    Box(Modifier.fillMaxSize()) {
+        Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        layer?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+    }
+}
+
 @Composable
 fun Screen(vm: Editor) {
     val context = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { vm.import(it) }
-    val add = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }
+    val add = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
     var short by remember { mutableIntStateOf(720) }
     var vertical by remember { mutableStateOf(true) }
     var tab by remember { mutableIntStateOf(0) }
@@ -189,7 +218,7 @@ fun Screen(vm: Editor) {
     val clip = vm.clips.getOrNull(vm.selected)
     val busy = vm.progress != null
     val player = remember(clip, busy) {
-        if (clip == null || busy) null else ExoPlayer.Builder(context).build().apply {
+        if (clip == null || busy || clip.image) null else ExoPlayer.Builder(context).build().apply {
             setVideoEffects(clip.videoEffects() + listOfNotNull(clip.fxEffect(), clip.textEffect()))
             setMediaItem(clip.mediaItem()); setPlaybackSpeed(clip.speed)
             repeatMode = Player.REPEAT_MODE_ONE
@@ -209,7 +238,10 @@ fun Screen(vm: Editor) {
 
     Column(Modifier.fillMaxSize().systemBarsPadding().padding(10.dp), Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("KLYVORA", Modifier.weight(1f), color = Color(0xFF38BDF8), fontSize = 20.sp)
+            Column(Modifier.weight(1f)) {
+                Text("KLYVORA", color = Color(0xFF38BDF8), fontSize = 20.sp)
+                Text("تطوير حمزة عامر هاشم", color = Color(0xFF8B5CF6), fontSize = 11.sp)
+            }
             TextButton({ vm.undo() }, enabled = vm.canUndo && !busy) { Text("↶", fontSize = 22.sp) }
             TextButton({ vm.redo() }, enabled = vm.canRedo && !busy) { Text("↷", fontSize = 22.sp) }
             Button({ vm.export(short, vertical) }, enabled = clip != null && !busy) { Text(t("تصدير", "Export")) }
@@ -218,6 +250,7 @@ fun Screen(vm: Editor) {
             if (player != null) key(player) {
                 AndroidView({ PlayerView(it).apply { this.player = player; useController = false } }, Modifier.fillMaxSize())
             }
+            if (clip?.image == true && !busy) key(clip) { Photo(clip) }
             if (busy) Column(Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("${vm.progress}%", fontSize = 32.sp)
                 LinearProgressIndicator({ (vm.progress ?: 0) / 100f }, Modifier.fillMaxWidth())
@@ -225,7 +258,7 @@ fun Screen(vm: Editor) {
             } else if (clip == null) Column(Modifier.clip(RoundedCornerShape(24.dp)).background(Glow).clickable { add() }
                 .padding(48.dp, 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("＋", fontSize = 48.sp)
-                Text(t("مشروع جديد · استيراد فيديو", "New project · Import video"))
+                Text(t("مشروع جديد · فيديو أو صور", "New project · Video or photos"))
             }
         }
         if (vm.message.isNotEmpty()) Text(vm.message, fontSize = 12.sp)
@@ -235,7 +268,7 @@ fun Screen(vm: Editor) {
         }) { Text(t("مشاركة على إنستغرام وغيره", "Share")) } }
         if (clip == null || busy) return@Column
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        if (!clip.image) Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton({ player?.let { if (it.isPlaying) it.pause() else it.play() } }) { Text(if (playing) "❚❚" else "▶", fontSize = 20.sp) }
             Slider(position.toFloat(), { position = it.toLong(); player?.seekTo(it.toLong()) }, Modifier.weight(1f),
                 valueRange = 0f..(clip.end - clip.start).toFloat().coerceAtLeast(1f))
@@ -272,10 +305,8 @@ fun Screen(vm: Editor) {
                 }
                 1 -> {
                     Line {
-                        listOf("" to "⊘", "stars" to "🌠", "snow" to "❄", "hearts" to "💗", "sparkles" to "✨",
-                            "rain" to "🌧", "bubbles" to "🫧", "gold" to "🟡").forEach { (id, icon) ->
-                            Tool(icon, id.ifEmpty { t("بدون", "None") }, clip.fx == id) { vm.change { it.copy(fx = id) } }
-                        }
+                        Tool("⊘", t("بدون", "None"), clip.fx == "") { vm.change { it.copy(fx = "") } }
+                        FX.forEach { f -> Tool(f.icon, f.id, clip.fx == f.id) { vm.change { it.copy(fx = f.id) } } }
                     }
                     Adjust(t("الكثافة", "Amount"), clip.fxAmount, 0f..1f) { x -> vm.change { it.copy(fxAmount = x) } }
                     Adjust(t("سرعة المؤثر", "Effect speed"), clip.fxSpeed, 0.2f..3f) { x -> vm.change { it.copy(fxSpeed = x) } }
@@ -287,7 +318,7 @@ fun Screen(vm: Editor) {
                     }
                     Adjust(t("الشدة", "Intensity"), clip.strength, 0f..1f) { x -> vm.change { it.copy(strength = x) } }
                 }
-                3 -> Line {
+                3 -> if (clip.image) Text(t("السرعة للفيديو فقط", "Speed is for video only")) else Line {
                     listOf(0.25f, 0.5f, 1f, 2f, 4f).forEach { s -> Tool("⏱", "${s}x", clip.speed == s) { vm.change { it.copy(speed = s) } } }
                 }
                 4 -> {
