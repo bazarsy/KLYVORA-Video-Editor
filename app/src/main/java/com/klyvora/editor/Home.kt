@@ -20,6 +20,13 @@ import androidx.compose.ui.unit.sp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 var lang by mutableStateOf("")
 fun t(ar: String, en: String) = if (lang == "ar") ar else en
@@ -83,16 +90,25 @@ fun Projects(vm: Editor) {
         }
         Text(t("مشاريعي", "My projects"), fontSize = 18.sp)
         if (ids.isEmpty()) Text(t("لا توجد مشاريع بعد", "No projects yet"), color = Color.Gray)
-        ids.forEach { id ->
-            val clips = remember(id) { Store.load(context, id) }
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).clickable { vm.open(id) }.padding(10.dp),
-                Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                clips.firstOrNull()?.let { Thumb(it, false) { vm.open(id) } }
-                Column(Modifier.weight(1f)) {
-                    Text(SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(id.toLong())))
-                    Text("${clips.size} " + t("مقطع", "clips"), fontSize = 12.sp, color = Color.Gray)
+        ids.chunked(2).forEach { pair ->
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                pair.forEach { id ->
+                    val clips = remember(id, ids) { Store.load(context, id) }
+                    Column(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(Panel)
+                        .border(1.dp, Glow, RoundedCornerShape(20.dp)).clickable { vm.open(id) }) {
+                        Cover(clips.firstOrNull())
+                        Column(Modifier.padding(10.dp)) {
+                            Text(SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date(id.toLong())))
+                            val seconds = (clips.sumOf { ((it.end - it.start) / it.speed).toDouble() } / 1000).toInt()
+                            Text("🎞 ${clips.size} · ⏱ ${seconds}s", fontSize = 12.sp, color = Color.Gray)
+                            Row {
+                                TextButton({ Store.save(context, System.currentTimeMillis().toString(), clips); ids = Store.ids(context) }) { Text("⧉") }
+                                TextButton({ doomed = id }) { Text("🗑") }
+                            }
+                        }
+                    }
                 }
-                TextButton({ doomed = id }) { Text("🗑") }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
         }
         Text("تطوير حمزة عامر هاشم", Modifier.align(Alignment.CenterHorizontally), fontSize = 12.sp, color = Color.Gray)
@@ -102,5 +118,24 @@ fun Projects(vm: Editor) {
             { TextButton({ Store.delete(context, id); ids = Store.ids(context); doomed = null }) { Text(t("حذف", "Delete")) } },
             dismissButton = { TextButton({ doomed = null }) { Text(t("إلغاء", "Cancel")) } },
             title = { Text(t("حذف المشروع؟", "Delete project?")) })
+    }
+}
+
+@Composable
+fun Cover(c: Clip?) {
+    val context = LocalContext.current
+    val image by produceState<ImageBitmap?>(null, c?.uri) {
+        value = if (c == null) null else withContext(Dispatchers.IO) {
+            if (c.image) loadImage(context, c.uri, 500)?.asImageBitmap() else {
+                val r = MediaMetadataRetriever()
+                runCatching {
+                    r.setDataSource(context, Uri.parse(c.uri))
+                    r.getScaledFrameAtTime(c.start * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 500, 500)?.asImageBitmap()
+                }.also { r.release() }.getOrNull()
+            }
+        }
+    }
+    Box(Modifier.fillMaxWidth().height(170.dp).background(Color.Black), Alignment.Center) {
+        image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } ?: Text("🎬", fontSize = 40.sp)
     }
 }

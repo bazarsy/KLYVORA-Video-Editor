@@ -240,16 +240,24 @@ fun Screen(vm: Editor) {
     var position by remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(false) }
     val clip = vm.clips.getOrNull(vm.selected)
+    var all by remember { mutableStateOf(false) }
+    fun next() { if (vm.selected < vm.clips.lastIndex) vm.selected++ else all = false }
     val busy = vm.progress != null
-    val player = remember(clip, busy, ratio, fit) {
+    val player = remember(clip, busy, ratio, fit, all, vm.selected) {
         if (clip == null || busy || clip.image) null else ExoPlayer.Builder(context).build().apply {
-            setVideoEffects(clip.videoEffects() + androidx.media3.effect.Presentation.createForAspectRatio(RATIOS[ratio].second, LAYOUTS[fit]) + listOfNotNull(clip.fxEffect(), clip.textEffect()))
+            setVideoEffects(clip.videoEffects() + androidx.media3.effect.Presentation.createForAspectRatio(RATIOS[ratio].second, LAYOUTS[fit]) + listOfNotNull(transition(clip.trans, RATIOS[ratio].second, 1f * clip.speed), clip.fxEffect(), clip.textEffect()))
             setMediaItem(clip.mediaItem()); setPlaybackSpeed(clip.speed)
-            repeatMode = Player.REPEAT_MODE_ONE
+            repeatMode = if (all) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
             volume = if (clip.mute) 0f else 1f; prepare(); playWhenReady = true
         }
     }
-    DisposableEffect(player) { onDispose { player?.release() } }
+    DisposableEffect(player) {
+        player?.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) { if (all && playbackState == Player.STATE_ENDED) next() }
+        })
+        onDispose { player?.release() }
+    }
+    LaunchedEffect(all, vm.selected) { if (all && clip?.image == true) { delay(clip.end - clip.start); next() } }
     LaunchedEffect(player) { while (player != null) { position = player.currentPosition; playing = player.isPlaying; delay(200) } }
     LaunchedEffect(busy) { while (busy) { vm.poll(); delay(500) } }
     val activity = context as ComponentActivity
@@ -296,6 +304,10 @@ fun Screen(vm: Editor) {
         }) { Text(t("مشاركة على إنستغرام وغيره", "Share")) } }
         if (clip == null || busy) return@Column
 
+        Button({ if (!all) vm.selected = 0; all = !all }, Modifier.fillMaxWidth()) {
+            Text(if (all) t("⏹ إيقاف · مقطع ${vm.selected + 1}/${vm.clips.size}", "⏹ Stop · ${vm.selected + 1}/${vm.clips.size}")
+                else t("▶ تشغيل الفيديو كامل", "▶ Play full video"))
+        }
         if (!clip.image) Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton({ player?.let { if (it.isPlaying) it.pause() else it.play() } }) { Text(if (playing) "❚❚" else "▶", fontSize = 20.sp) }
             Slider(position.toFloat(), { position = it.toLong(); player?.seekTo(it.toLong()) }, Modifier.weight(1f),
@@ -326,14 +338,6 @@ fun Screen(vm: Editor) {
                         Tool("⇋", t("قلب", "Flip")) { vm.change { it.copy(flip = !it.flip) } }
                         Tool("🔇", t("كتم", "Mute"), clip.mute) { vm.change { it.copy(mute = !it.mute) } }
                     }
-                    var trim by remember(clip) { mutableStateOf(clip.start.toFloat()..clip.end.toFloat()) }
-                    Text(t("شريط القص", "Trim"), fontSize = 12.sp)
-                    RangeSlider(trim, { trim = it }, valueRange = 0f..clip.duration.toFloat().coerceAtLeast(1f),
-                        onValueChangeFinished = {
-                            if (trim.endInclusive - trim.start >= 200f)
-                                vm.change { it.copy(start = trim.start.toLong(), end = trim.endInclusive.toLong()) }
-                            else trim = clip.start.toFloat()..clip.end.toFloat()
-                        })
                 }
                 1 -> {
                     Line {
@@ -365,6 +369,13 @@ fun Screen(vm: Editor) {
                     OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text(t("النص", "Text")) })
                     Button({ vm.change { it.copy(text = text) } }) { Text(t("تطبيق", "Apply")) }
                 }
+                7 -> {
+                    Line {
+                        Tool("⊘", t("بدون", "None"), clip.trans == "") { vm.change { it.copy(trans = "") } }
+                        TRANSITIONS.forEach { (id, icon) -> Tool(icon, id, clip.trans == id) { vm.change { it.copy(trans = id) } } }
+                    }
+                    Button({ vm.commit(vm.clips.map { it.copy(trans = clip.trans) }) }) { Text(t("طبّق على الكل", "Apply to all")) }
+                }
                 6 -> {
                     Line { RATIOS.forEachIndexed { i, r -> Tool("▭", r.first, ratio == i) { ratio = i; ui.edit().putInt("ratio", i).apply() } } }
                     Line {
@@ -386,6 +397,7 @@ fun Screen(vm: Editor) {
             listOf("✂" to t("تحرير", "Edit"), "✨" to t("مؤثرات", "Effects"), "◐" to t("فلاتر", "Filters"),
                 "⏱" to t("السرعة", "Speed"), "🎚" to t("الألوان", "Adjust"), "T" to t("النص", "Text"),
                 "▭" to t("المقاس", "Canvas"), "⚙" to t("الإعدادات", "Settings")).forEachIndexed { i, (icon, name) -> Tool(icon, name, tab == i) { tab = i } }
+            Tool("🔀", t("انتقالات", "Transitions"), tab == 7) { tab = 7 }
         } }
     }
 }
