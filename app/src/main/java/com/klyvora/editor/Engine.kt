@@ -20,14 +20,14 @@ data class Clip(
     val brightness: Float = 0f, val contrast: Float = 0f, val saturation: Float = 0f,
     val gray: Boolean = false, val text: String = "",
     val filter: String = "", val strength: Float = 1f,
-    val fx: String = "", val fxAmount: Float = 0.4f, val fxSpeed: Float = 1f, val image: Boolean = false
+    val fx: String = "", val fxAmount: Float = 0.4f, val fxSpeed: Float = 1f, val image: Boolean = false, val warmth: Float = 0f, val tint: Float = 0f
 ) {
     fun json() = JSONObject().put("uri", uri).put("duration", duration).put("start", start).put("end", end)
         .put("speed", speed.toDouble()).put("rotation", rotation.toDouble()).put("flip", flip).put("mute", mute)
         .put("brightness", brightness.toDouble()).put("contrast", contrast.toDouble())
         .put("saturation", saturation.toDouble()).put("gray", gray).put("text", text)
         .put("filter", filter).put("strength", strength.toDouble())
-        .put("fx", fx).put("fxAmount", fxAmount.toDouble()).put("fxSpeed", fxSpeed.toDouble()).put("image", image)
+        .put("fx", fx).put("fxAmount", fxAmount.toDouble()).put("fxSpeed", fxSpeed.toDouble()).put("image", image).put("warmth", warmth.toDouble()).put("tint", tint.toDouble())
 
     fun mediaItem() = if (image) MediaItem.Builder().setUri(Uri.parse(uri)).setImageDurationMs(end - start).build()
         else MediaItem.Builder().setUri(Uri.parse(uri)).setClippingConfiguration(
@@ -38,6 +38,8 @@ data class Clip(
         val list = mutableListOf<Effect>()
         if (rotation != 0f || flip) list += ScaleAndRotateTransformation.Builder()
             .setScale(if (flip) -1f else 1f, 1f).setRotationDegrees(rotation).build()
+        if (warmth != 0f || tint != 0f) list += RgbAdjustment.Builder()
+            .setRedScale(1f + warmth).setGreenScale(1f - tint).setBlueScale(1f - warmth).build()
         if (brightness != 0f) list += Brightness(brightness)
         if (contrast != 0f) list += Contrast(contrast)
         if (saturation != 0f) list += HslAdjustment.Builder().adjustSaturation(saturation).build()
@@ -71,7 +73,7 @@ fun clipOf(o: JSONObject) = Clip(
     o.getDouble("brightness").toFloat(), o.getDouble("contrast").toFloat(), o.getDouble("saturation").toFloat(),
     o.getBoolean("gray"), o.getString("text"),
     o.optString("filter", ""), o.optDouble("strength", 1.0).toFloat(),
-    o.optString("fx", ""), o.optDouble("fxAmount", 0.4).toFloat(), o.optDouble("fxSpeed", 1.0).toFloat(), o.optBoolean("image", false)
+    o.optString("fx", ""), o.optDouble("fxAmount", 0.4).toFloat(), o.optDouble("fxSpeed", 1.0).toFloat(), o.optBoolean("image", false), o.optDouble("warmth", 0.0).toFloat(), o.optDouble("tint", 0.0).toFloat()
 )
 
 object Store {
@@ -86,12 +88,15 @@ object Store {
     fun delete(c: Context, id: String) = prefs(c).edit().remove("p_$id").apply()
 }
 
-fun composition(clips: List<Clip>, short: Int, vertical: Boolean): Composition {
-    val long = short * 16 / 9 / 2 * 2
+val RATIOS = listOf("9:16" to 9f / 16, "16:9" to 16f / 9, "1:1" to 1f, "4:5" to 4f / 5, "3:4" to 3f / 4, "21:9" to 21f / 9)
+val LAYOUTS = listOf(Presentation.LAYOUT_SCALE_TO_FIT, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP, Presentation.LAYOUT_STRETCH_TO_FIT)
+
+fun composition(clips: List<Clip>, short: Int, ratio: Float, layout: Int): Composition {
+    val width = if (ratio < 1f) short else (short * ratio).toInt() / 2 * 2
+    val height = if (ratio < 1f) (short / ratio).toInt() / 2 * 2 else short
     val items = clips.map { c ->
         val video = c.videoEffects()
-        video += Presentation.createForWidthAndHeight(
-            if (vertical) short else long, if (vertical) long else short, Presentation.LAYOUT_SCALE_TO_FIT)
+        video += Presentation.createForWidthAndHeight(width, height, layout)
         c.fxEffect()?.let { video += it }
         c.textEffect()?.let { video += it }
         val audio = SonicAudioProcessor().apply { setSpeed(c.speed) }

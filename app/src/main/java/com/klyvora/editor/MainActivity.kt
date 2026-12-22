@@ -89,7 +89,7 @@ class Editor(app: Application) : AndroidViewModel(app) {
         commit(clips + added)
     }
 
-    fun export(short: Int, vertical: Boolean) {
+    fun export(short: Int, ratio: Float, layout: Int) {
         val app: Context = getApplication()
         val file = File(app.cacheDir, "export.mp4").apply { delete() }
         result = null; message = ""
@@ -103,7 +103,7 @@ class Editor(app: Application) : AndroidViewModel(app) {
                     }
                 }).build()
             progress = 0
-            transformer!!.start(composition(clips, short, vertical), file.path)
+            transformer!!.start(composition(clips, short, ratio, layout), file.path)
         }.onFailure { progress = null; message = it.message ?: "Error" }
     }
 
@@ -142,8 +142,9 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-val Panel = Color(0xFF15151C)
-val Glow = Brush.horizontalGradient(listOf(Color(0xFF8B5CF6), Color(0xFF38BDF8)))
+val Panel = Color(0xFF17142A)
+val Glow = Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFFDB2777), Color(0xFF06B6D4)))
+val Night = Brush.verticalGradient(listOf(Color(0xFF140B2E), Color(0xFF05050A), Color(0xFF05050A)))
 
 @Composable
 fun Line(content: @Composable RowScope.() -> Unit) = Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -151,7 +152,8 @@ fun Line(content: @Composable RowScope.() -> Unit) = Row(Modifier.fillMaxWidth()
 
 @Composable
 fun Tool(icon: String, label: String, on: Boolean = false, onClick: () -> Unit) =
-    Column(Modifier.width(72.dp).clip(RoundedCornerShape(14.dp)).background(if (on) Color(0xFF2A2140) else Panel)
+    Column(Modifier.width(76.dp).clip(RoundedCornerShape(18.dp)).background(if (on) Color(0xFF3B2170) else Panel)
+        .border(if (on) 2.dp else 1.dp, if (on) Glow else Brush.linearGradient(listOf(Color(0x22FFFFFF), Color(0x08FFFFFF))), RoundedCornerShape(18.dp))
         .clickable(onClick = onClick).padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(icon, fontSize = 22.sp)
         Text(label, fontSize = 11.sp, maxLines = 1)
@@ -231,15 +233,17 @@ fun Screen(vm: Editor) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { vm.import(it) }
     val add = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
     var short by remember { mutableIntStateOf(720) }
-    var vertical by remember { mutableStateOf(true) }
+    val ui = remember { context.getSharedPreferences("ui", Context.MODE_PRIVATE) }
+    var ratio by remember { mutableIntStateOf(ui.getInt("ratio", 0)) }
+    var fit by remember { mutableIntStateOf(ui.getInt("fit", 0)) }
     var tab by remember { mutableIntStateOf(0) }
     var position by remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(false) }
     val clip = vm.clips.getOrNull(vm.selected)
     val busy = vm.progress != null
-    val player = remember(clip, busy) {
+    val player = remember(clip, busy, ratio, fit) {
         if (clip == null || busy || clip.image) null else ExoPlayer.Builder(context).build().apply {
-            setVideoEffects(clip.videoEffects() + listOfNotNull(clip.fxEffect(), clip.textEffect()))
+            setVideoEffects(clip.videoEffects() + androidx.media3.effect.Presentation.createForAspectRatio(RATIOS[ratio].second, LAYOUTS[fit]) + listOfNotNull(clip.fxEffect(), clip.textEffect()))
             setMediaItem(clip.mediaItem()); setPlaybackSpeed(clip.speed)
             repeatMode = Player.REPEAT_MODE_ONE
             volume = if (clip.mute) 0f else 1f; prepare(); playWhenReady = true
@@ -256,7 +260,7 @@ fun Screen(vm: Editor) {
         activity.lifecycle.addObserver(o); onDispose { activity.lifecycle.removeObserver(o) }
     }
 
-    Column(Modifier.fillMaxSize().systemBarsPadding().padding(10.dp), Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxSize().background(Night).systemBarsPadding().padding(10.dp), Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton({ vm.close() }, enabled = !busy) { Text("⌂", fontSize = 22.sp) }
             Column(Modifier.weight(1f)) {
@@ -265,9 +269,12 @@ fun Screen(vm: Editor) {
             }
             TextButton({ vm.undo() }, enabled = vm.canUndo && !busy) { Text("↶", fontSize = 22.sp) }
             TextButton({ vm.redo() }, enabled = vm.canRedo && !busy) { Text("↷", fontSize = 22.sp) }
-            Button({ vm.export(short, vertical) }, enabled = clip != null && !busy) { Text(t("تصدير", "Export")) }
+            Box(Modifier.clip(RoundedCornerShape(50)).background(Glow)
+                .clickable(enabled = clip != null && !busy) { vm.export(short, RATIOS[ratio].second, LAYOUTS[fit]) }
+                .padding(20.dp, 10.dp)) { Text(t("تصدير ⬆", "Export ⬆"), color = Color.White) }
         }
-        Box(Modifier.fillMaxWidth().weight(1f).background(Color(0xFF08080C)), Alignment.Center) {
+        Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(24.dp)).background(Color.Black)
+            .border(1.5.dp, Glow, RoundedCornerShape(24.dp)), Alignment.Center) {
             if (player != null) key(player) {
                 AndroidView({ PlayerView(it).apply { this.player = player; useController = false } }, Modifier.fillMaxSize())
             }
@@ -344,11 +351,13 @@ fun Screen(vm: Editor) {
                     Adjust(t("الشدة", "Intensity"), clip.strength, 0f..1f) { x -> vm.change { it.copy(strength = x) } }
                 }
                 3 -> if (clip.image) Text(t("السرعة للفيديو فقط", "Speed is for video only")) else Line {
-                    listOf(0.25f, 0.5f, 1f, 2f, 4f).forEach { s -> Tool("⏱", "${s}x", clip.speed == s) { vm.change { it.copy(speed = s) } } }
+                    listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 4f, 8f).forEach { s -> Tool("⏱", "${s}x", clip.speed == s) { vm.change { it.copy(speed = s) } } }
                 }
                 4 -> {
                     Adjust(t("السطوع", "Brightness"), clip.brightness, -0.5f..0.5f) { x -> vm.change { it.copy(brightness = x) } }
                     Adjust(t("التباين", "Contrast"), clip.contrast, -0.8f..0.8f) { x -> vm.change { it.copy(contrast = x) } }
+                    Adjust(t("الحرارة", "Temperature"), clip.warmth, -0.3f..0.3f) { x -> vm.change { it.copy(warmth = x) } }
+                    Adjust(t("الصبغة", "Tint"), clip.tint, -0.3f..0.3f) { x -> vm.change { it.copy(tint = x) } }
                     Adjust(t("التشبع", "Saturation"), clip.saturation, -100f..100f) { x -> vm.change { it.copy(saturation = x) } }
                 }
                 5 -> {
@@ -356,20 +365,27 @@ fun Screen(vm: Editor) {
                     OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text(t("النص", "Text")) })
                     Button({ vm.change { it.copy(text = text) } }) { Text(t("تطبيق", "Apply")) }
                 }
+                6 -> {
+                    Line { RATIOS.forEachIndexed { i, r -> Tool("▭", r.first, ratio == i) { ratio = i; ui.edit().putInt("ratio", i).apply() } } }
+                    Line {
+                        listOf(t("احتواء", "Fit"), t("ملء", "Fill"), t("تمديد", "Stretch")).forEachIndexed { i, n ->
+                            Tool("⛶", n, fit == i) { fit = i; ui.edit().putInt("fit", i).apply() }
+                        }
+                    }
+                }
                 else -> {
                     Line {
                         listOf(480, 720, 1080).forEach { q -> Tool("▣", "${q}p", short == q) { short = q } }
-                        Tool("📱", if (vertical) "9:16" else "16:9") { vertical = !vertical }
                         Tool("🌐", if (lang == "ar") "English" else "العربية") { setLang(context, if (lang == "ar") "en" else "ar") }
                     }
                     Text("KLYVORA Video Editor — Created by Hamza Amer Hashem (حمزة عامر هاشم) — Free & Offline", fontSize = 11.sp)
                 }
             }
         }
-        Line {
+        Box(Modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xFF0E0B1C)).padding(6.dp)) { Line {
             listOf("✂" to t("تحرير", "Edit"), "✨" to t("مؤثرات", "Effects"), "◐" to t("فلاتر", "Filters"),
                 "⏱" to t("السرعة", "Speed"), "🎚" to t("الألوان", "Adjust"), "T" to t("النص", "Text"),
-                "⚙" to t("الإعدادات", "Settings")).forEachIndexed { i, (icon, name) -> Tool(icon, name, tab == i) { tab = i } }
-        }
+                "▭" to t("المقاس", "Canvas"), "⚙" to t("الإعدادات", "Settings")).forEachIndexed { i, (icon, name) -> Tool(icon, name, tab == i) { tab = i } }
+        } }
     }
 }

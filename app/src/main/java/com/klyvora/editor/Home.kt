@@ -70,7 +70,7 @@ fun Projects(vm: Editor) {
     val context = LocalContext.current
     var ids by remember { mutableStateOf(Store.ids(context)) }
     var doomed by remember { mutableStateOf<String?>(null) }
-    Column(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp).verticalScroll(rememberScrollState()),
+    Column(Modifier.fillMaxSize().background(Night).systemBarsPadding().padding(16.dp).verticalScroll(rememberScrollState()),
         Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("KLYVORA", Modifier.weight(1f), color = Color(0xFF38BDF8), fontSize = 28.sp)
