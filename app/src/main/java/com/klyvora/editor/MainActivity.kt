@@ -28,6 +28,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.transformer.*
+import androidx.media3.transformer.Composition
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 import java.io.File
