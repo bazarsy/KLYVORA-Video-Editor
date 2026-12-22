@@ -31,6 +31,17 @@ import androidx.media3.transformer.*
 import androidx.media3.transformer.Composition
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.sp
+import androidx.media3.common.Player
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -116,46 +127,78 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme(darkColorScheme(primary = Color(0xFF8B5CF6), secondary = Color(0xFF38BDF8),
-                background = Color(0xFF0B0B12), surface = Color(0xFF17171F))) {
+                background = Color.Black, surface = Color.Black)) {
                 Surface(Modifier.fillMaxSize()) { Screen(vm) }
             }
         }
     }
 }
 
-@Composable
-fun Btn(label: String, enabled: Boolean = true, onClick: () -> Unit) =
-    OutlinedButton(onClick, enabled = enabled) { Text(label) }
+val Panel = Color(0xFF15151C)
+val Glow = Brush.horizontalGradient(listOf(Color(0xFF8B5CF6), Color(0xFF38BDF8)))
 
 @Composable
-fun Line(content: @Composable RowScope.() -> Unit) =
-    Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp), Alignment.CenterVertically, content)
+fun Line(content: @Composable RowScope.() -> Unit) = Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+    Arrangement.spacedBy(8.dp), Alignment.CenterVertically, content)
+
+@Composable
+fun Tool(icon: String, label: String, on: Boolean = false, onClick: () -> Unit) =
+    Column(Modifier.width(72.dp).clip(RoundedCornerShape(14.dp)).background(if (on) Color(0xFF2A2140) else Panel)
+        .clickable(onClick = onClick).padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(icon, fontSize = 22.sp)
+        Text(label, fontSize = 11.sp, maxLines = 1)
+    }
 
 @Composable
 fun Adjust(label: String, value: Float, range: ClosedFloatingPointRange<Float>, done: (Float) -> Unit) {
     var v by remember(value) { mutableFloatStateOf(value) }
-    Text(label)
+    Text(label, fontSize = 12.sp)
     Slider(v, { v = it }, valueRange = range, onValueChangeFinished = { done(v) })
+}
+
+@Composable
+fun Thumb(c: Clip, on: Boolean, onClick: () -> Unit) {
+    val context = LocalContext.current
+    val image by produceState<ImageBitmap?>(null, c.uri, c.start) {
+        value = withContext(Dispatchers.IO) {
+            val r = MediaMetadataRetriever()
+            runCatching {
+                r.setDataSource(context, Uri.parse(c.uri))
+                r.getScaledFrameAtTime(c.start * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 200, 200)?.asImageBitmap()
+            }.also { r.release() }.getOrNull()
+        }
+    }
+    Box(Modifier.width(((c.end - c.start) / c.speed / 80).coerceIn(72f, 260f).dp).height(56.dp)
+        .clip(RoundedCornerShape(8.dp)).background(Panel)
+        .border(2.dp, if (on) Color.White else Color.Transparent, RoundedCornerShape(8.dp)).clickable(onClick = onClick)) {
+        image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        Text("%.1fs".format((c.end - c.start) / 1000f / c.speed), Modifier.align(Alignment.BottomStart).padding(4.dp), fontSize = 10.sp)
+    }
 }
 
 @Composable
 fun Screen(vm: Editor) {
     val context = LocalContext.current
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.import(it) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { vm.import(it) }
+    val add = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }
     var short by remember { mutableIntStateOf(720) }
     var vertical by remember { mutableStateOf(true) }
+    var tab by remember { mutableIntStateOf(0) }
+    var position by remember { mutableLongStateOf(0L) }
+    var playing by remember { mutableStateOf(false) }
     val clip = vm.clips.getOrNull(vm.selected)
     val busy = vm.progress != null
     val player = remember(clip, busy) {
         if (clip == null || busy) null else ExoPlayer.Builder(context).build().apply {
-            setVideoEffects(clip.videoEffects() + listOfNotNull(clip.textEffect()))
+            setVideoEffects(clip.videoEffects() + listOfNotNull(clip.fxEffect(), clip.textEffect()))
             setMediaItem(clip.mediaItem()); setPlaybackSpeed(clip.speed)
-            volume = if (clip.mute) 0f else 1f; prepare()
+            repeatMode = Player.REPEAT_MODE_ONE
+            volume = if (clip.mute) 0f else 1f; prepare(); playWhenReady = true
         }
     }
     DisposableEffect(player) { onDispose { player?.release() } }
+    LaunchedEffect(player) { while (player != null) { position = player.currentPosition; playing = player.isPlaying; delay(200) } }
     LaunchedEffect(busy) { while (busy) { vm.poll(); delay(500) } }
-    var tab by remember { mutableIntStateOf(0) }
     val activity = context as ComponentActivity
     DisposableEffect(player) {
         val o = androidx.lifecycle.LifecycleEventObserver { _, e ->
@@ -164,117 +207,113 @@ fun Screen(vm: Editor) {
         activity.lifecycle.addObserver(o); onDispose { activity.lifecycle.removeObserver(o) }
     }
 
-    Column(Modifier.fillMaxSize().systemBarsPadding().padding(12.dp), Arrangement.spacedBy(8.dp)) {
-        Text("KLYVORA · Create Beyond Limits", color = MaterialTheme.colorScheme.secondary)
-        Line {
-            Button({ picker.launch(arrayOf("video/*")) }, enabled = !busy) { Text(t("استيراد", "Import")) }
-            Btn(t("تراجع", "Undo"), vm.canUndo && !busy) { vm.undo() }
-            Btn(t("إعادة", "Redo"), vm.canRedo && !busy) { vm.redo() }
-            Btn(t("مشروع جديد", "New"), !busy) { vm.commit(emptyList()) }
+    Column(Modifier.fillMaxSize().systemBarsPadding().padding(10.dp), Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("KLYVORA", Modifier.weight(1f), color = Color(0xFF38BDF8), fontSize = 20.sp)
+            TextButton({ vm.undo() }, enabled = vm.canUndo && !busy) { Text("↶", fontSize = 22.sp) }
+            TextButton({ vm.redo() }, enabled = vm.canRedo && !busy) { Text("↷", fontSize = 22.sp) }
+            Button({ vm.export(short, vertical) }, enabled = clip != null && !busy) { Text(t("تصدير", "Export")) }
         }
-        if (player != null) key(player) {
-            AndroidView({ PlayerView(it).apply { this.player = player } }, Modifier.fillMaxWidth().weight(1f))
-        } else Spacer(Modifier.weight(1f))
-        Line {
-            vm.clips.forEachIndexed { i, c ->
-                FilterChip(i == vm.selected, { vm.selected = i },
-                    { Text("${i + 1} · ${"%.1f".format((c.end - c.start) / 1000f / c.speed)}s") },
-                    Modifier.width(((c.end - c.start) / c.speed / 100).coerceIn(80f, 280f).dp), enabled = !busy)
+        Box(Modifier.fillMaxWidth().weight(1f).background(Color(0xFF08080C)), Alignment.Center) {
+            if (player != null) key(player) {
+                AndroidView({ PlayerView(it).apply { this.player = player; useController = false } }, Modifier.fillMaxSize())
+            }
+            if (busy) Column(Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("${vm.progress}%", fontSize = 32.sp)
+                LinearProgressIndicator({ (vm.progress ?: 0) / 100f }, Modifier.fillMaxWidth())
+                TextButton({ vm.cancel() }) { Text(t("إلغاء", "Cancel")) }
+            } else if (clip == null) Column(Modifier.clip(RoundedCornerShape(24.dp)).background(Glow).clickable { add() }
+                .padding(48.dp, 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("＋", fontSize = 48.sp)
+                Text(t("مشروع جديد · استيراد فيديو", "New project · Import video"))
             }
         }
-        if (busy) {
-            Text("${vm.progress}%")
-            LinearProgressIndicator({ (vm.progress ?: 0) / 100f }, Modifier.fillMaxWidth())
-            Btn(t("إلغاء", "Cancel")) { vm.cancel() }
-        }
-        Text(vm.message)
-        vm.result?.let { uri -> Btn(t("مشاركة", "Share")) {
+        if (vm.message.isNotEmpty()) Text(vm.message, fontSize = 12.sp)
+        vm.result?.let { uri -> TextButton({
             context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("video/mp4")
                 .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
-        } }
-        if (clip != null && !busy) {
-            Column(Modifier.height(190.dp).verticalScroll(rememberScrollState())) {
-            fun move(d: Int) {
-                val j = vm.selected + d
-                if (j in vm.clips.indices) {
-                    vm.commit(vm.clips.toMutableList().apply { java.util.Collections.swap(this, vm.selected, j) })
-                    vm.selected = j
-                }
-            }
+        }) { Text(t("مشاركة على إنستغرام وغيره", "Share")) } }
+        if (clip == null || busy) return@Column
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton({ player?.let { if (it.isPlaying) it.pause() else it.play() } }) { Text(if (playing) "❚❚" else "▶", fontSize = 20.sp) }
+            Slider(position.toFloat(), { position = it.toLong(); player?.seekTo(it.toLong()) }, Modifier.weight(1f),
+                valueRange = 0f..(clip.end - clip.start).toFloat().coerceAtLeast(1f))
+            Text("%.1f".format(position / 1000f), fontSize = 12.sp)
+        }
+        Line {
+            vm.clips.forEachIndexed { i, c -> Thumb(c, i == vm.selected) { vm.selected = i } }
+            Tool("＋", t("إضافة", "Add")) { add() }
+        }
+        Column(Modifier.fillMaxWidth().height(150.dp).verticalScroll(rememberScrollState())) {
             when (tab) {
-            0 -> {
-            Line {
-                Btn(t("قسم", "Split")) {
-                    val at = clip.start + (player?.currentPosition ?: 0)
-                    if (at > clip.start + 200 && at < clip.end - 200) vm.commit(vm.clips.toMutableList().apply {
-                        set(vm.selected, clip.copy(end = at)); add(vm.selected + 1, clip.copy(start = at))
-                    })
+                0 -> {
+                    Line {
+                        Tool("✂", t("قسم", "Split")) {
+                            val at = clip.start + position
+                            if (at > clip.start + 200 && at < clip.end - 200) vm.commit(vm.clips.toMutableList().apply {
+                                set(vm.selected, clip.copy(end = at)); add(vm.selected + 1, clip.copy(start = at))
+                            })
+                        }
+                        Tool("⧉", t("نسخ", "Copy")) { vm.commit(vm.clips.toMutableList().apply { add(vm.selected, clip) }) }
+                        Tool("🗑", t("حذف", "Delete")) { vm.commit(vm.clips.filterIndexed { i, _ -> i != vm.selected }) }
+                        Tool("⟳", t("تدوير", "Rotate")) { vm.change { it.copy(rotation = (it.rotation + 90) % 360) } }
+                        Tool("⇋", t("قلب", "Flip")) { vm.change { it.copy(flip = !it.flip) } }
+                        Tool("🔇", t("كتم", "Mute"), clip.mute) { vm.change { it.copy(mute = !it.mute) } }
+                    }
+                    var trim by remember(clip) { mutableStateOf(clip.start.toFloat()..clip.end.toFloat()) }
+                    Text(t("شريط القص", "Trim"), fontSize = 12.sp)
+                    RangeSlider(trim, { trim = it }, valueRange = 0f..clip.duration.toFloat().coerceAtLeast(1f),
+                        onValueChangeFinished = {
+                            if (trim.endInclusive - trim.start >= 200f)
+                                vm.change { it.copy(start = trim.start.toLong(), end = trim.endInclusive.toLong()) }
+                            else trim = clip.start.toFloat()..clip.end.toFloat()
+                        })
                 }
-                Btn(t("نسخ", "Duplicate")) { vm.commit(vm.clips.toMutableList().apply { add(vm.selected, clip) }) }
-                Btn(t("حذف", "Delete")) { vm.commit(vm.clips.filterIndexed { i, _ -> i != vm.selected }) }
-                Btn(t("تقديم", "Earlier")) { move(-1) }
-                Btn(t("تأخير", "Later")) { move(1) }
-            }
-            var trim by remember(clip) { mutableStateOf(clip.start.toFloat()..clip.end.toFloat()) }
-            Text(t("القص", "Trim"))
-            RangeSlider(trim, { trim = it }, valueRange = 0f..clip.duration.toFloat().coerceAtLeast(1f),
-                onValueChangeFinished = {
-                    if (trim.endInclusive - trim.start >= 200f)
-                        vm.change { it.copy(start = trim.start.toLong(), end = trim.endInclusive.toLong()) }
-                    else trim = clip.start.toFloat()..clip.end.toFloat()
-                })
-            Line {
-                Btn(t("تدوير", "Rotate")) { vm.change { it.copy(rotation = (it.rotation + 90) % 360) } }
-                Btn(t("قلب", "Flip")) { vm.change { it.copy(flip = !it.flip) } }
-                FilterChip(clip.mute, { vm.change { it.copy(mute = !it.mute) } }, { Text(t("كتم", "Mute")) })
-                FilterChip(clip.gray, { vm.change { it.copy(gray = !it.gray) } }, { Text(t("أبيض وأسود", "B&W")) })
-            }
-            }
-            1 -> {
-            Line {
-                FilterChip(clip.filter == "", { vm.change { it.copy(filter = "") } }, { Text(t("بدون", "None")) })
-                FILTERS.forEach { f ->
-                    FilterChip(clip.filter == f.name, { vm.change { it.copy(filter = f.name) } }, { Text(f.name) })
+                1 -> {
+                    Line {
+                        listOf("" to "⊘", "stars" to "🌠", "snow" to "❄", "hearts" to "💗", "sparkles" to "✨",
+                            "rain" to "🌧", "bubbles" to "🫧", "gold" to "🟡").forEach { (id, icon) ->
+                            Tool(icon, id.ifEmpty { t("بدون", "None") }, clip.fx == id) { vm.change { it.copy(fx = id) } }
+                        }
+                    }
+                    Adjust(t("الكثافة", "Amount"), clip.fxAmount, 0f..1f) { x -> vm.change { it.copy(fxAmount = x) } }
+                    Adjust(t("سرعة المؤثر", "Effect speed"), clip.fxSpeed, 0.2f..3f) { x -> vm.change { it.copy(fxSpeed = x) } }
                 }
-            }
-            Adjust(t("شدة الفلتر", "Intensity"), clip.strength, 0f..1f) { x -> vm.change { it.copy(strength = x) } }
-            Btn(t("طبّق على كل المقاطع", "Apply to all")) {
-                vm.commit(vm.clips.map { it.copy(filter = clip.filter, strength = clip.strength) })
-            }
-            }
-            2 -> {
-            Line {
-                listOf(0.25f, 0.5f, 1f, 2f, 4f).forEach { s ->
-                    FilterChip(clip.speed == s, { vm.change { it.copy(speed = s) } }, { Text("${s}x") })
+                2 -> {
+                    Line {
+                        Tool("⊘", t("بدون", "None"), clip.filter == "") { vm.change { it.copy(filter = "") } }
+                        FILTERS.forEach { f -> Tool("◐", f.name, clip.filter == f.name) { vm.change { it.copy(filter = f.name) } } }
+                    }
+                    Adjust(t("الشدة", "Intensity"), clip.strength, 0f..1f) { x -> vm.change { it.copy(strength = x) } }
                 }
-            }
-            }
-            3 -> {
-            Adjust(t("السطوع", "Brightness"), clip.brightness, -0.5f..0.5f) { x -> vm.change { it.copy(brightness = x) } }
-            Adjust(t("التباين", "Contrast"), clip.contrast, -0.8f..0.8f) { x -> vm.change { it.copy(contrast = x) } }
-            Adjust(t("التشبع", "Saturation"), clip.saturation, -100f..100f) { x -> vm.change { it.copy(saturation = x) } }
-            }
-            4 -> {
-            var text by remember(clip) { mutableStateOf(clip.text) }
-            OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text(t("نص على المقطع", "Clip text")) })
-            Btn(t("تطبيق النص", "Apply text")) { vm.change { it.copy(text = text) } }
-            }
-            5 -> {
-            Line {
-                listOf(480, 720, 1080).forEach { p -> FilterChip(short == p, { short = p }, { Text("${p}p") }) }
-                FilterChip(vertical, { vertical = !vertical }, { Text(if (vertical) "9:16" else "16:9") })
-            }
-            Button({ vm.export(short, vertical) }, Modifier.fillMaxWidth()) { Text(t("تصدير MP4", "Export MP4")) }
-            Text("KLYVORA Video Editor 1.0.0 — Created by Hamza Amer Hashem (حمزة عامر هاشم) — Free & Offline — Open Source")
-            }
-            }
-            }
-            Line {
-                listOf(t("تحرير", "Edit"), t("فلاتر", "Filters"), t("السرعة", "Speed"), t("الألوان", "Adjust"),
-                    t("النص", "Text"), t("تصدير", "Export")).forEachIndexed { i, n ->
-                    FilterChip(tab == i, { tab = i }, { Text(n) })
+                3 -> Line {
+                    listOf(0.25f, 0.5f, 1f, 2f, 4f).forEach { s -> Tool("⏱", "${s}x", clip.speed == s) { vm.change { it.copy(speed = s) } } }
+                }
+                4 -> {
+                    Adjust(t("السطوع", "Brightness"), clip.brightness, -0.5f..0.5f) { x -> vm.change { it.copy(brightness = x) } }
+                    Adjust(t("التباين", "Contrast"), clip.contrast, -0.8f..0.8f) { x -> vm.change { it.copy(contrast = x) } }
+                    Adjust(t("التشبع", "Saturation"), clip.saturation, -100f..100f) { x -> vm.change { it.copy(saturation = x) } }
+                }
+                5 -> {
+                    var text by remember(clip) { mutableStateOf(clip.text) }
+                    OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text(t("النص", "Text")) })
+                    Button({ vm.change { it.copy(text = text) } }) { Text(t("تطبيق", "Apply")) }
+                }
+                else -> {
+                    Line {
+                        listOf(480, 720, 1080).forEach { q -> Tool("▣", "${q}p", short == q) { short = q } }
+                        Tool("📱", if (vertical) "9:16" else "16:9") { vertical = !vertical }
+                        Tool("✚", t("مشروع جديد", "New")) { vm.commit(emptyList()) }
+                    }
+                    Text("KLYVORA Video Editor — Created by Hamza Amer Hashem (حمزة عامر هاشم) — Free & Offline", fontSize = 11.sp)
                 }
             }
+        }
+        Line {
+            listOf("✂" to t("تحرير", "Edit"), "✨" to t("مؤثرات", "Effects"), "◐" to t("فلاتر", "Filters"),
+                "⏱" to t("السرعة", "Speed"), "🎚" to t("الألوان", "Adjust"), "T" to t("النص", "Text"),
+                "⚙" to t("الإعدادات", "Settings")).forEachIndexed { i, (icon, name) -> Tool(icon, name, tab == i) { tab = i } }
         }
     }
 }
