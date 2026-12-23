@@ -96,7 +96,7 @@ object Store {
     fun delete(c: Context, id: String) = prefs(c).edit().remove("p_$id").apply()
 }
 
-val RATIOS = listOf("9:16" to 9f / 16, "16:9" to 16f / 9, "1:1" to 1f, "4:5" to 4f / 5, "3:4" to 3f / 4, "21:9" to 21f / 9)
+val RATIOS = listOf("9:16" to 9f / 16, "16:9" to 16f / 9, "1:1" to 1f, "4:5" to 4f / 5, "3:4" to 3f / 4, "21:9" to 21f / 9, "Auto" to 0f)
 val LAYOUTS = listOf(Presentation.LAYOUT_SCALE_TO_FIT, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP, Presentation.LAYOUT_STRETCH_TO_FIT)
 
 fun composition(clips: List<Clip>, short: Int, ratio: Float, layout: Int,

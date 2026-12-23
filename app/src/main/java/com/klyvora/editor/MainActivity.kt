@@ -230,23 +230,41 @@ fun loadImage(context: Context, uri: String, max: Int) = runCatching {
 }.getOrNull()
 
 @Composable
-fun Photo(c: Clip) {
+fun Photo(c: Clip, ratio: Float, fit: Int) {
     val context = LocalContext.current
     val bmp = remember(c.uri) { loadImage(context, c.uri, 1000) } ?: return
     var layer by remember { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(c.fx, c.fxAmount, c.fxSpeed) {
+    LaunchedEffect(c.fx, c.fxAmount, c.fxSpeed, ratio) {
         layer = null
         if (c.fx.isEmpty()) return@LaunchedEffect
         val p = Particles(c.fx, c.fxAmount, c.fxSpeed)
-        p.configure(androidx.media3.common.util.Size(bmp.width, bmp.height))
+        p.configure(androidx.media3.common.util.Size(540, (540 / ratio).toInt()))
         var us = 0L
         while (true) { layer = p.getBitmap(us).asImageBitmap(); us += 50_000; delay(50) }
     }
-    Box(Modifier.fillMaxSize()) {
-        Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-        layer?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+    val scale = listOf(ContentScale.Fit, ContentScale.Crop, ContentScale.FillBounds)[fit]
+    Box(Modifier.fillMaxSize(), Alignment.Center) {
+        Box(Modifier.aspectRatio(ratio).clip(RoundedCornerShape(2.dp)).background(Color.Black)) {
+            Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = scale)
+            layer?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
+        }
     }
 }
+
+fun aspectOf(context: Context, c: Clip): Float? = runCatching {
+    if (c.image) loadImage(context, c.uri, 200)!!.let { it.width.toFloat() / it.height }
+    else {
+        val r = MediaMetadataRetriever()
+        try {
+            r.setDataSource(context, Uri.parse(c.uri))
+            fun read(key: Int) = r.extractMetadata(key)!!.toFloat()
+            val w = read(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            val h = read(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            val turn = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toInt() ?: 0
+            if (turn % 180 == 0) w / h else h / w
+        } finally { r.release() }
+    }
+}.getOrNull()
 
 @Composable
 fun Screen(vm: Editor) {
@@ -254,24 +272,27 @@ fun Screen(vm: Editor) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { vm.import(it) }
     val add = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
     val ui = remember { context.getSharedPreferences("ui", Context.MODE_PRIVATE) }
-    var ratio by remember { mutableIntStateOf(ui.getInt("ratio", 0)) }
+    var ratio by remember { mutableIntStateOf(ui.getInt("ratio2", 6)) }
     var fit by remember { mutableIntStateOf(ui.getInt("fit", 0)) }
     var short by remember { mutableIntStateOf(ui.getInt("quality", 720)) }
     var tab by remember { mutableIntStateOf(0) }
     var position by remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(false) }
     val clip = vm.clips.getOrNull(vm.selected)
+    val first = vm.clips.firstOrNull()
+    val original = remember(first?.uri) { first?.let { aspectOf(context, it) } ?: (9f / 16) }
     var all by remember { mutableStateOf(false) }
     var zoom by remember { mutableFloatStateOf(40f) }
     var pending by remember { mutableLongStateOf(0L) }
-    fun next() { if (vm.selected < vm.clips.lastIndex) vm.selected++ else all = false }
+    fun next() { if (vm.selected < vm.clips.lastIndex) vm.selected++ else { pending = 1; all = false } }
     val busy = vm.progress != null
-    val player = remember(clip, busy, ratio, fit, all, vm.selected, vm.videoVolume) {
+    val aspect = if (RATIOS[ratio].second == 0f) original else RATIOS[ratio].second
+    val player = remember(clip, busy, original, ratio, fit, all, vm.selected, vm.videoVolume) {
         if (clip == null || busy || clip.image) null else ExoPlayer.Builder(context).build().apply {
-            setVideoEffects(clip.videoEffects() + androidx.media3.effect.Presentation.createForAspectRatio(RATIOS[ratio].second, LAYOUTS[fit]) + listOfNotNull(transition(clip.trans, RATIOS[ratio].second, 1f * clip.speed), clip.fxEffect(), clip.pipEffect(), clip.textEffect()))
+            setVideoEffects(clip.videoEffects() + androidx.media3.effect.Presentation.createForAspectRatio(aspect, LAYOUTS[fit]) + listOfNotNull(transition(clip.trans, aspect, 1f * clip.speed), clip.fxEffect(), clip.pipEffect(), clip.textEffect()))
             setMediaItem(clip.mediaItem()); setPlaybackSpeed(clip.speed)
             repeatMode = if (all) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
-            volume = if (clip.mute) 0f else vm.videoVolume.coerceAtMost(1f); prepare(); playWhenReady = (ui.getBoolean("auto", true) || all) && pending == 0L
+            volume = if (clip.mute) 0f else vm.videoVolume.coerceAtMost(1f); prepare(); playWhenReady = all || (ui.getBoolean("auto", true) && pending == 0L)
             if (pending > 0) { seekTo(pending); position = pending; pending = 0 } else position = 0
         }
     }
@@ -281,6 +302,13 @@ fun Screen(vm: Editor) {
         }
     }
     DisposableEffect(song) { onDispose { song?.release() } }
+    LaunchedEffect(song, all) {
+        if (all && song != null) {
+            val at = vm.clips.take(vm.selected).sumOf { it.shown() } + position
+            while (song.duration <= 0) delay(50)
+            song.seekTo(at % song.duration)
+        }
+    }
     LaunchedEffect(song, playing, all, vm.musicVolume) {
         song?.volume = vm.musicVolume.coerceAtMost(1f); song?.playWhenReady = playing || all
     }
@@ -309,7 +337,7 @@ fun Screen(vm: Editor) {
             if (all) { while (position < clip.end - clip.start) { delay(100); position += 100 }; next() }
         }
     }
-    LaunchedEffect(player) { while (player != null) { position = player.currentPosition; playing = player.isPlaying; delay(200) } }
+    LaunchedEffect(player) { if (player == null) playing = false; while (player != null) { position = player.currentPosition; playing = player.isPlaying; delay(200) } }
     LaunchedEffect(busy) { while (busy) { vm.poll(); delay(500) } }
     val activity = context as ComponentActivity
     DisposableEffect(player) {
@@ -329,7 +357,7 @@ fun Screen(vm: Editor) {
             TextButton({ vm.undo() }, enabled = vm.canUndo && !busy) { Text("↶", fontSize = 22.sp) }
             TextButton({ vm.redo() }, enabled = vm.canRedo && !busy) { Text("↷", fontSize = 22.sp) }
             Box(Modifier.clip(RoundedCornerShape(50)).background(Glow)
-                .clickable(enabled = clip != null && !busy) { vm.export(short, RATIOS[ratio].second, LAYOUTS[fit]) }
+                .clickable(enabled = clip != null && !busy) { vm.export(short, aspect, LAYOUTS[fit]) }
                 .padding(20.dp, 10.dp)) { Text(t("تصدير ⬆", "Export ⬆"), color = Color.White) }
         }
         Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(24.dp)).background(Color.Black)
@@ -337,7 +365,7 @@ fun Screen(vm: Editor) {
             if (player != null) key(player) {
                 AndroidView({ PlayerView(it).apply { this.player = player; useController = false } }, Modifier.fillMaxSize())
             }
-            if (clip?.image == true && !busy) key(clip) { Photo(clip) }
+            if (clip?.image == true && !busy) key(clip) { Photo(clip, aspect, fit) }
             if (busy) Column(Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("${vm.progress}%", fontSize = 32.sp)
                 LinearProgressIndicator({ (vm.progress ?: 0) / 100f }, Modifier.fillMaxWidth())
@@ -357,8 +385,14 @@ fun Screen(vm: Editor) {
 
         CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton({ player?.let { if (it.isPlaying) it.pause() else it.play() } }) { Text(if (playing) "❚❚" else "▶", fontSize = 20.sp) }
-                TextButton({ if (!all) vm.selected = 0; all = !all }) { Text(if (all) "⏹" else "⏭ " + t("الكل", "All")) }
+                TextButton({
+                    if (all) { pending = position.coerceAtLeast(1); all = false }
+                    else {
+                        if (vm.selected == vm.clips.lastIndex && position >= clip.end - clip.start - 300) { vm.selected = 0; pending = 0 }
+                        else pending = position
+                        all = true
+                    }
+                }) { Text(if (all) "❚❚" else "▶", fontSize = 24.sp) }
                 val now = vm.clips.take(vm.selected).sumOf { it.shown() } + (position / clip.speed).toLong()
                 Text("%.1f / %.1f".format(now / 1000f, vm.clips.sumOf { it.shown() } / 1000f), Modifier.weight(1f), fontSize = 12.sp)
                 TextButton({ zoom = (zoom / 1.5f).coerceAtLeast(10f) }) { Text("－", fontSize = 18.sp) }
@@ -367,9 +401,8 @@ fun Screen(vm: Editor) {
             }
         }
         Timeline(vm, position, zoom, { index, ms ->
-            all = false
-            if (index == vm.selected) { player?.pause(); player?.seekTo(ms); position = ms }
-            else { pending = ms.coerceAtLeast(1); vm.selected = index }
+            if (index == vm.selected && !all) { player?.pause(); player?.seekTo(ms); position = ms }
+            else { pending = ms.coerceAtLeast(1); all = false; vm.selected = index }
         }) { tab = it }
         Column(Modifier.fillMaxWidth().height((androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.15f).coerceIn(84f, 160f).dp)
             .clip(RoundedCornerShape(18.dp)).background(Color(0x14FFFFFF)).padding(8.dp).verticalScroll(rememberScrollState())) {
@@ -448,7 +481,7 @@ fun Screen(vm: Editor) {
                     }
                 }
                 6 -> {
-                    Line { RATIOS.forEachIndexed { i, r -> Tool("▭", r.first, ratio == i) { ratio = i; ui.edit().putInt("ratio", i).apply() } } }
+                    Line { RATIOS.forEachIndexed { i, r -> Tool("▭", r.first, ratio == i) { ratio = i; ui.edit().putInt("ratio2", i).apply() } } }
                     Line {
                         listOf(t("احتواء", "Fit"), t("ملء", "Fill"), t("تمديد", "Stretch")).forEachIndexed { i, n ->
                             Tool("⛶", n, fit == i) { fit = i; ui.edit().putInt("fit", i).apply() }
