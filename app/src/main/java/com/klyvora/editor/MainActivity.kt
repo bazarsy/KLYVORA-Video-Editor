@@ -188,7 +188,7 @@ fun Adjust(label: String, value: Float, range: ClosedFloatingPointRange<Float>, 
 }
 
 @Composable
-fun Thumb(c: Clip, on: Boolean, onTrim: ((Long, Long) -> Unit)? = null, onClick: () -> Unit) {
+fun Thumb(c: Clip, on: Boolean, onTrim: ((Long, Long) -> Unit)? = null, perSec: Float = 25f, onClick: () -> Unit) {
     var from by remember(c) { mutableLongStateOf(c.start) }
     var to by remember(c) { mutableLongStateOf(c.end) }
     val density = androidx.compose.ui.platform.LocalDensity.current.density
@@ -203,17 +203,17 @@ fun Thumb(c: Clip, on: Boolean, onTrim: ((Long, Long) -> Unit)? = null, onClick:
             }.also { r.release() }.getOrNull()
         }
     }
-    Box(Modifier.width(((to - from) / c.speed / 40).coerceIn(72f, 600f).dp).height(52.dp)
+    Box(Modifier.width(((to - from) / c.speed * perSec / 1000f).dp).height(52.dp)
         .clip(RoundedCornerShape(8.dp)).background(Panel)
         .border(2.dp, if (on) Color.White else Color.Transparent, RoundedCornerShape(8.dp)).clickable(onClick = onClick)) {
         image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         Text("%.1fs".format((to - from) / 1000f / c.speed), Modifier.align(Alignment.BottomCenter).padding(4.dp), fontSize = 10.sp)
         if (on && onTrim != null) listOf(true, false).forEach { left ->
             Box(Modifier.align(if (left) Alignment.CenterStart else Alignment.CenterEnd).width(24.dp).fillMaxHeight()
-                .background(Color.White).pointerInput(c) {
+                .background(Color.White).pointerInput(c, perSec) {
                     detectHorizontalDragGestures(onDragEnd = { onTrim(from, to) }, onDragCancel = { from = c.start; to = c.end }) { change, dx ->
                         change.consume()
-                        val ms = (dx / density * 40 * c.speed).toLong()
+                        val ms = (dx / density / perSec * 1000 * c.speed).toLong()
                         if (left) from = (from + ms).coerceIn(0L, maxOf(0L, to - 200))
                         else to = (to + ms).coerceIn(minOf(c.duration, from + 200), c.duration)
                     }
@@ -262,6 +262,8 @@ fun Screen(vm: Editor) {
     var playing by remember { mutableStateOf(false) }
     val clip = vm.clips.getOrNull(vm.selected)
     var all by remember { mutableStateOf(false) }
+    var zoom by remember { mutableFloatStateOf(40f) }
+    var pending by remember { mutableLongStateOf(0L) }
     fun next() { if (vm.selected < vm.clips.lastIndex) vm.selected++ else all = false }
     val busy = vm.progress != null
     val player = remember(clip, busy, ratio, fit, all, vm.selected, vm.videoVolume) {
@@ -269,7 +271,8 @@ fun Screen(vm: Editor) {
             setVideoEffects(clip.videoEffects() + androidx.media3.effect.Presentation.createForAspectRatio(RATIOS[ratio].second, LAYOUTS[fit]) + listOfNotNull(transition(clip.trans, RATIOS[ratio].second, 1f * clip.speed), clip.fxEffect(), clip.pipEffect(), clip.textEffect()))
             setMediaItem(clip.mediaItem()); setPlaybackSpeed(clip.speed)
             repeatMode = if (all) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
-            volume = if (clip.mute) 0f else vm.videoVolume.coerceAtMost(1f); prepare(); playWhenReady = ui.getBoolean("auto", true) || all
+            volume = if (clip.mute) 0f else vm.videoVolume.coerceAtMost(1f); prepare(); playWhenReady = (ui.getBoolean("auto", true) || all) && pending == 0L
+            if (pending > 0) { seekTo(pending); position = pending; pending = 0 } else position = 0
         }
     }
     val song = remember(vm.music, busy) {
@@ -300,7 +303,12 @@ fun Screen(vm: Editor) {
         })
         onDispose { player?.release() }
     }
-    LaunchedEffect(all, vm.selected) { if (all && clip?.image == true) { delay(clip.end - clip.start); next() } }
+    LaunchedEffect(all, vm.selected, clip?.image) {
+        if (clip?.image == true) {
+            position = pending; pending = 0
+            if (all) { while (position < clip.end - clip.start) { delay(100); position += 100 }; next() }
+        }
+    }
     LaunchedEffect(player) { while (player != null) { position = player.currentPosition; playing = player.isPlaying; delay(200) } }
     LaunchedEffect(busy) { while (busy) { vm.poll(); delay(500) } }
     val activity = context as ComponentActivity
@@ -347,25 +355,23 @@ fun Screen(vm: Editor) {
         }) { Text(t("مشاركة على إنستغرام وغيره", "Share")) } }
         if (clip == null || busy) return@Column
 
-        Button({ if (!all) vm.selected = 0; all = !all }, Modifier.fillMaxWidth()) {
-            Text(if (all) t("⏹ إيقاف · مقطع ${vm.selected + 1}/${vm.clips.size}", "⏹ Stop · ${vm.selected + 1}/${vm.clips.size}")
-                else t("▶ تشغيل الفيديو كامل", "▶ Play full video"))
-        }
-        if (!clip.image) Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton({ player?.let { if (it.isPlaying) it.pause() else it.play() } }) { Text(if (playing) "❚❚" else "▶", fontSize = 20.sp) }
-            Slider(position.toFloat(), { position = it.toLong(); player?.seekTo(it.toLong()) }, Modifier.weight(1f),
-                valueRange = 0f..(clip.end - clip.start).toFloat().coerceAtLeast(1f))
-            Text("%.1f".format(position / 1000f), fontSize = 12.sp)
-        }
         CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
-            Line {
-                vm.clips.forEachIndexed { i, c ->
-                    key(i) { Thumb(c, i == vm.selected, { a, b -> vm.change { it.copy(start = a, end = b) } }) { vm.selected = i } }
-                }
-                Tool("＋", t("إضافة", "Add")) { add() }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton({ player?.let { if (it.isPlaying) it.pause() else it.play() } }) { Text(if (playing) "❚❚" else "▶", fontSize = 20.sp) }
+                TextButton({ if (!all) vm.selected = 0; all = !all }) { Text(if (all) "⏹" else "⏭ " + t("الكل", "All")) }
+                val now = vm.clips.take(vm.selected).sumOf { it.shown() } + (position / clip.speed).toLong()
+                Text("%.1f / %.1f".format(now / 1000f, vm.clips.sumOf { it.shown() } / 1000f), Modifier.weight(1f), fontSize = 12.sp)
+                TextButton({ zoom = (zoom / 1.5f).coerceAtLeast(10f) }) { Text("－", fontSize = 18.sp) }
+                TextButton({ zoom = (zoom * 1.5f).coerceAtMost(200f) }) { Text("＋", fontSize = 18.sp) }
+                TextButton({ add() }) { Text("🎞＋", fontSize = 18.sp) }
             }
         }
-        Column(Modifier.fillMaxWidth().height((androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.19f).coerceIn(96f, 180f).dp)
+        Timeline(vm, position, zoom, { index, ms ->
+            all = false
+            if (index == vm.selected) { player?.pause(); player?.seekTo(ms); position = ms }
+            else { pending = ms.coerceAtLeast(1); vm.selected = index }
+        }) { tab = it }
+        Column(Modifier.fillMaxWidth().height((androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.15f).coerceIn(84f, 160f).dp)
             .clip(RoundedCornerShape(18.dp)).background(Color(0x14FFFFFF)).padding(8.dp).verticalScroll(rememberScrollState())) {
             when (tab) {
                 0 -> {
