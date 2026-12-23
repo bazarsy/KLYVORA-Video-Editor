@@ -86,6 +86,10 @@ class Editor(app: Application) : AndroidViewModel(app) {
     }
     fun commit(list: List<Clip>) { if (list != clips) { undo.add(clips); redo.clear(); set(list) } }
     fun change(f: (Clip) -> Clip) = commit(clips.mapIndexed { i, c -> if (i == selected) f(c) else c })
+    fun move(from: Int, to: Int) {
+        if (from == to || from !in clips.indices || to !in clips.indices) return
+        commit(clips.toMutableList().apply { add(to, removeAt(from)) }); selected = to
+    }
     fun undo() { if (canUndo) { redo.add(clips); set(undo.removeAt(undo.lastIndex)) } }
     fun redo() { if (canRedo) { undo.add(clips); set(redo.removeAt(redo.lastIndex)) } }
 
@@ -233,20 +237,20 @@ fun loadImage(context: Context, uri: String, max: Int) = runCatching {
 fun Photo(c: Clip, ratio: Float, fit: Int) {
     val context = LocalContext.current
     val bmp = remember(c.uri) { loadImage(context, c.uri, 1000) } ?: return
-    var layer by remember { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(c.fx, c.fxAmount, c.fxSpeed, ratio) {
-        layer = null
-        if (c.fx.isEmpty()) return@LaunchedEffect
-        val p = Particles(c.fx, c.fxAmount, c.fxSpeed)
-        p.configure(androidx.media3.common.util.Size(540, (540 / ratio).toInt()))
+    var layers by remember { mutableStateOf(emptyList<ImageBitmap>()) }
+    LaunchedEffect(c, ratio) {
+        val all = listOfNotNull(if (c.fx.isEmpty()) null else Particles(c.fx, c.fxAmount, c.fxSpeed),
+            if (c.text.isBlank() && c.sticker.isEmpty()) null else Caption(c))
+        all.forEach { it.configure(androidx.media3.common.util.Size(540, (540 / ratio).toInt())) }
         var us = 0L
-        while (true) { layer = p.getBitmap(us).asImageBitmap(); us += 50_000; delay(50) }
+        while (all.isNotEmpty()) { layers = all.map { it.getBitmap(us).asImageBitmap() }; us += 50_000; delay(50) }
+        layers = emptyList()
     }
     val scale = listOf(ContentScale.Fit, ContentScale.Crop, ContentScale.FillBounds)[fit]
     Box(Modifier.fillMaxSize(), Alignment.Center) {
         Box(Modifier.aspectRatio(ratio).clip(RoundedCornerShape(2.dp)).background(Color.Black)) {
             Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = scale)
-            layer?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
+            layers.forEach { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
         }
     }
 }
@@ -292,7 +296,7 @@ fun Screen(vm: Editor) {
             setVideoEffects(clip.videoEffects() + androidx.media3.effect.Presentation.createForAspectRatio(aspect, LAYOUTS[fit]) + listOfNotNull(transition(clip.trans, aspect, 1f * clip.speed), clip.fxEffect(), clip.pipEffect(), clip.textEffect()))
             setMediaItem(clip.mediaItem()); setPlaybackSpeed(clip.speed)
             repeatMode = if (all) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
-            volume = if (clip.mute) 0f else vm.videoVolume.coerceAtMost(1f); prepare(); playWhenReady = all || (ui.getBoolean("auto", true) && pending == 0L)
+            volume = if (clip.mute) 0f else (vm.videoVolume * clip.volume).coerceAtMost(1f); prepare(); playWhenReady = all || (ui.getBoolean("auto", true) && pending == 0L)
             if (pending > 0) { seekTo(pending); position = pending; pending = 0 } else position = 0
         }
     }
@@ -409,6 +413,22 @@ fun Screen(vm: Editor) {
             when (tab) {
                 0 -> {
                     Line {
+                        Tool("⏮", t("للبداية", "To start")) { vm.move(vm.selected, 0) }
+                        Tool("⏭", t("للنهاية", "To end")) { vm.move(vm.selected, vm.clips.lastIndex) }
+                        Tool("🔁", t("تكرار ×3", "Loop ×3")) { vm.commit(vm.clips.toMutableList().apply { addAll(vm.selected, listOf(clip, clip)) }) }
+                        Tool("⇅", t("قلب عمودي", "Flip V"), clip.flipV) { vm.change { it.copy(flipV = !it.flipV) } }
+                        Tool("◑", t("نيجاتيف", "Invert"), clip.invert) { vm.change { it.copy(invert = !it.invert) } }
+                        Tool("↺", t("إعادة ضبط", "Reset")) { vm.change { it.copy(zoom = 1f, panX = 0f, panY = 0f, angle = 0f, crop = 0f, rotation = 0f, flip = false, flipV = false) } }
+                    }
+                    Line { listOf("", "shake", "pulse", "strobe", "flicker").forEach { m ->
+                        Tool("〰", m.ifEmpty { t("ثابت", "Still") }, clip.motion == m) { vm.change { it.copy(motion = m) } } } }
+                    Adjust(t("تكبير", "Zoom"), clip.zoom, 0.3f..3f) { x -> vm.change { it.copy(zoom = x) } }
+                    Adjust(t("تحريك أفقي", "Pan X"), clip.panX, -1f..1f) { x -> vm.change { it.copy(panX = x) } }
+                    Adjust(t("تحريك عمودي", "Pan Y"), clip.panY, -1f..1f) { x -> vm.change { it.copy(panY = x) } }
+                    Adjust(t("تدوير حر", "Angle"), clip.angle, -180f..180f) { x -> vm.change { it.copy(angle = x) } }
+                    Adjust(t("قص الأطراف", "Crop"), clip.crop, 0f..0.7f) { x -> vm.change { it.copy(crop = x) } }
+                    Adjust(t("صوت المقطع", "Clip volume"), clip.volume, 0f..2f) { x -> vm.change { it.copy(volume = x) } }
+                    Line {
                         Tool("✂", t("قسم", "Split")) {
                             val at = clip.start + position
                             if (at > clip.start + 200 && at < clip.end - 200) vm.commit(vm.clips.toMutableList().apply {
@@ -448,9 +468,29 @@ fun Screen(vm: Editor) {
                     Adjust(t("التشبع", "Saturation"), clip.saturation, -100f..100f) { x -> vm.change { it.copy(saturation = x) } }
                 }
                 5 -> {
-                    var text by remember(clip) { mutableStateOf(clip.text) }
+                    var text by remember(clip.text) { mutableStateOf(clip.text) }
                     OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text(t("النص", "Text")) })
                     Button({ vm.change { it.copy(text = text) } }) { Text(t("تطبيق", "Apply")) }
+                    Line { TEXT_COLORS.forEachIndexed { i, color -> Box(Modifier.size(34.dp).clip(RoundedCornerShape(50)).background(Color(color))
+                        .border(2.dp, if (clip.tColor == i) Color.White else Color.Gray, RoundedCornerShape(50))
+                        .clickable { vm.change { it.copy(tColor = i) } }) } }
+                    Line { TEXT_STYLES.forEach { name ->
+                        val set = clip.tStyle.split(",").filter { it.isNotEmpty() }
+                        Tool("Aa", name, name in set) { vm.change { it.copy(tStyle = (if (name in set) set - name else set + name).joinToString(",")) } } } }
+                    Line { (listOf("") + TEXT_ANIMS).forEach { a -> Tool("✦", a.ifEmpty { t("ثابت", "Still") }, clip.tAnim == a) { vm.change { it.copy(tAnim = a) } } } }
+                    Adjust(t("حجم الخط", "Size"), clip.tSize, 0.4f..3f) { x -> vm.change { it.copy(tSize = x) } }
+                    Adjust(t("أفقي", "Horizontal"), clip.tX, 0f..1f) { x -> vm.change { it.copy(tX = x) } }
+                    Adjust(t("عمودي", "Vertical"), clip.tY, 0f..1f) { x -> vm.change { it.copy(tY = x) } }
+                }
+                11 -> {
+                    Line {
+                        listOf("", "❤️", "🔥", "⭐", "😂", "😍", "😎", "🥳", "👍", "👏", "🎉", "🎂", "🌹", "🦋", "🌙", "☀️", "⚡", "💯", "➡️", "⬇️", "✅", "❓", "📍", "🎬", "📷", "👑", "💎", "🕌", "🎓").forEach { e ->
+                            Tool(e.ifEmpty { "⊘" }, "", clip.sticker == e) { vm.change { it.copy(sticker = e) } }
+                        }
+                    }
+                    Adjust(t("الحجم", "Size"), clip.sSize, 0.3f..3f) { x -> vm.change { it.copy(sSize = x) } }
+                    Adjust(t("أفقي", "Horizontal"), clip.sX, 0f..1f) { x -> vm.change { it.copy(sX = x) } }
+                    Adjust(t("عمودي", "Vertical"), clip.sY, 0f..1f) { x -> vm.change { it.copy(sY = x) } }
                 }
                 8 -> {
                     Line {
@@ -515,6 +555,7 @@ fun Screen(vm: Editor) {
             Tool("🔀", t("انتقالات", "Transitions"), tab == 8) { tab = 8 }
             Tool("🎵", t("الصوت", "Audio"), tab == 9) { tab = 9 }
             Tool("🖼", t("تركيب", "Overlay"), tab == 10) { tab = 10 }
+            Tool("😍", t("ملصقات", "Stickers"), tab == 11) { tab = 11 }
         } }
     }
 }

@@ -1,6 +1,10 @@
 package com.klyvora.editor
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -77,7 +81,28 @@ fun Timeline(vm: Editor, position: Long, zoom: Float, onSeek: (Int, Long) -> Uni
                     }
                     Row {
                         clips.forEachIndexed { i, c ->
-                            key(i) { Thumb(c, i == vm.selected, { a, b -> vm.change { it.copy(start = a, end = b) } }, zoom) { vm.selected = i } }
+                            key(i) {
+                                var drag by remember { mutableFloatStateOf(0f) }
+                                var held by remember { mutableStateOf(false) }
+                                Box(Modifier.zIndex(if (held) 1f else 0f)
+                                    .graphicsLayer { translationX = drag; scaleY = if (held) 1.15f else 1f; alpha = if (held) 0.8f else 1f }
+                                    .pointerInput(clips, zoom) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = { held = true; vm.selected = i },
+                                            onDragCancel = { held = false; drag = 0f },
+                                            onDragEnd = {
+                                                val centre = clips.take(i).sumOf { it.shown() } + c.shown() / 2 + drag / pxPerMs
+                                                var to = 0
+                                                var edge = 0L
+                                                while (to < clips.lastIndex && centre > edge + clips[to].shown()) { edge += clips[to].shown(); to++ }
+                                                held = false; drag = 0f
+                                                vm.move(i, to)
+                                            }
+                                        ) { change, amount -> change.consume(); drag += amount.x }
+                                    }) {
+                                    Thumb(c, i == vm.selected, { a, b -> vm.change { it.copy(start = a, end = b) } }, zoom) { vm.selected = i }
+                                }
+                            }
                         }
                     }
                     Lane(5, Color(0xFF7C3AED)) { if (it.text.isEmpty()) "" else "T ${it.text}" }
