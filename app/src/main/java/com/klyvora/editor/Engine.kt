@@ -124,5 +124,5 @@ fun composition(clips: List<Clip>, short: Int, ratio: Float, layout: Int,
     if (music.isNotEmpty()) sequences += EditedMediaItemSequence(listOf(
         EditedMediaItem.Builder(MediaItem.fromUri(Uri.parse(music))).setRemoveVideo(true)
             .setEffects(Effects(listOf(gain(musicVolume)), emptyList())).build()), true)
-    return Composition.Builder(*sequences.toTypedArray()).experimentalSetForceAudioTrack(true).build()
+    return Composition.Builder(sequences[0], *sequences.drop(1).toTypedArray()).experimentalSetForceAudioTrack(true).build()
 }
