@@ -44,6 +44,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectDragGestures
 import java.io.File
 import java.util.Locale
 
@@ -326,6 +327,15 @@ fun Screen(vm: Editor) {
             vm.change { it.copy(pip = uri.toString(), pipVideo = isVideo) }
         }
     }
+    val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) runCatching {
+            val file = File(context.filesDir, "font_${System.currentTimeMillis()}.ttf")
+            context.contentResolver.openInputStream(uri)!!.use { input -> file.outputStream().use { input.copyTo(it) } }
+            android.graphics.Typeface.createFromFile(file)
+            vm.change { it.copy(font = file.path) }
+        }.onFailure { vm.message = t("ملف خط غير صالح", "Invalid font file") }
+    }
+    var open by remember { mutableStateOf(false) }
     var keepOn by remember { mutableStateOf(ui.getBoolean("keepOn", true)) }
     val view = androidx.compose.ui.platform.LocalView.current
     LaunchedEffect(keepOn) { view.keepScreenOn = keepOn }
@@ -379,6 +389,23 @@ fun Screen(vm: Editor) {
                 Text("＋", fontSize = 48.sp)
                 Text(t("مشروع جديد · فيديو أو صور", "New project · Video or photos"))
             }
+            if (clip != null && !busy && (tab == 5 || tab == 10 || tab == 11))
+                Box(Modifier.fillMaxSize().pointerInput(clip, tab) {
+                    var dx = 0f
+                    var dy = 0f
+                    detectDragGestures(onDragStart = { dx = 0f; dy = 0f }, onDragEnd = {
+                        val x = dx / size.width
+                        val y = dy / size.height
+                        fun move(v: Float, d: Float) = (v + d).coerceIn(0f, 1f)
+                        vm.change {
+                            when (tab) {
+                                5 -> it.copy(tX = move(it.tX, x), tY = move(it.tY, y))
+                                10 -> it.copy(pipX = move(it.pipX, x), pipY = move(it.pipY, y))
+                                else -> it.copy(sX = move(it.sX, x), sY = move(it.sY, y))
+                            }
+                        }
+                    }) { change, amount -> change.consume(); dx += amount.x; dy += amount.y }
+                })
         }
         if (vm.message.isNotEmpty()) Text(vm.message, fontSize = 12.sp)
         vm.result?.let { uri -> TextButton({
@@ -471,6 +498,12 @@ fun Screen(vm: Editor) {
                     var text by remember(clip.text) { mutableStateOf(clip.text) }
                     OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text(t("النص", "Text")) })
                     Button({ vm.change { it.copy(text = text) } }) { Text(t("تطبيق", "Apply")) }
+                    Line {
+                        listOf("", "serif", "monospace", "cursive", "casual", "sans-serif-condensed", "sans-serif-black").forEach { f ->
+                            Tool("ع", f.ifEmpty { t("أساسي", "Default") }, clip.font == f) { vm.change { it.copy(font = f) } }
+                        }
+                        Tool("＋", t("استيراد خط", "Import"), clip.font.startsWith("/")) { fontPicker.launch(arrayOf("*/*")) }
+                    }
                     Line { TEXT_COLORS.forEachIndexed { i, color -> Box(Modifier.size(34.dp).clip(RoundedCornerShape(50)).background(Color(color))
                         .border(2.dp, if (clip.tColor == i) Color.White else Color.Gray, RoundedCornerShape(50))
                         .clickable { vm.change { it.copy(tColor = i) } }) } }
@@ -502,6 +535,7 @@ fun Screen(vm: Editor) {
                 9 -> {
                     Line {
                         Tool("🎵", t("إضافة", "Add")) { musicPicker.launch(arrayOf("audio/*")) }
+                        Tool("🎬", t("صوت من فيديو", "From video")) { musicPicker.launch(arrayOf("video/*")) }
                         if (vm.music.isNotEmpty()) Tool("🗑", t("حذف", "Remove")) { vm.sound(uri = "") }
                         Tool("🔇", t("كتم المقطع", "Mute"), clip.mute) { vm.change { it.copy(mute = !it.mute) } }
                     }
@@ -548,14 +582,24 @@ fun Screen(vm: Editor) {
                 }
             }
         }
-        Box(Modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xFF0E0B1C)).padding(6.dp)) { Line {
-            listOf("✂" to t("تحرير", "Edit"), "✨" to t("مؤثرات", "Effects"), "◐" to t("فلاتر", "Filters"),
-                "⏱" to t("السرعة", "Speed"), "🎚" to t("الألوان", "Adjust"), "T" to t("النص", "Text"),
-                "▭" to t("المقاس", "Canvas"), "⚙" to t("الإعدادات", "Settings")).forEachIndexed { i, (icon, name) -> Tool(icon, name, tab == i) { tab = i } }
-            Tool("🔀", t("انتقالات", "Transitions"), tab == 8) { tab = 8 }
-            Tool("🎵", t("الصوت", "Audio"), tab == 9) { tab = 9 }
-            Tool("🖼", t("تركيب", "Overlay"), tab == 10) { tab = 10 }
-            Tool("😍", t("ملصقات", "Stickers"), tab == 11) { tab = 11 }
-        } }
+        val groups = listOf(
+            Triple("✂", t("تحرير", "Edit"), listOf(0, 3, 6)),
+            Triple("✨", t("تأثيرات", "Effects"), listOf(1, 2, 4, 8)),
+            Triple("T", t("النص", "Text"), listOf(5, 11)),
+            Triple("🎵", t("الصوت", "Audio"), listOf(9)),
+            Triple("🖼", t("تركيب", "Overlay"), listOf(10)),
+            Triple("⚙", t("الإعدادات", "Settings"), listOf(7)))
+        val names = mapOf(0 to ("✂" to t("القص", "Cut")), 3 to ("⏱" to t("السرعة", "Speed")), 6 to ("▭" to t("المقاس", "Canvas")),
+            1 to ("✨" to t("متحركة", "Motion FX")), 2 to ("◐" to t("فلاتر", "Filters")), 4 to ("🎚" to t("الألوان", "Adjust")),
+            8 to ("🔀" to t("انتقالات", "Transitions")), 5 to ("T" to t("كتابة", "Write")), 11 to ("😍" to t("ملصقات", "Stickers")))
+        val group = groups.first { tab in it.third }
+        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color(0xFF0E0B1C)).padding(6.dp)) {
+            Line {
+                if (open && group.third.size > 1) {
+                    Tool("‹", t("رجوع", "Back")) { open = false }
+                    group.third.forEach { id -> Tool(names[id]!!.first, names[id]!!.second, tab == id) { tab = id } }
+                } else groups.forEach { g -> Tool(g.first, g.second, g == group) { tab = g.third.first(); open = true } }
+            }
+        }
     }
 }

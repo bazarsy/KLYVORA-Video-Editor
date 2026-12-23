@@ -54,7 +54,11 @@ class Caption(private val c: Clip) : BitmapOverlay() {
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = unit * 8 * c.tSize
             color = TEXT_COLORS[c.tColor % TEXT_COLORS.size]
-            typeface = Typeface.create(Typeface.DEFAULT, (if ("bold" in style) 1 else 0) + (if ("italic" in style) 2 else 0))
+            val look = (if ("bold" in style) 1 else 0) + (if ("italic" in style) 2 else 0)
+            typeface = runCatching {
+                if (c.font.startsWith("/")) Typeface.create(Typeface.createFromFile(c.font), look)
+                else Typeface.create(c.font.ifEmpty { "sans-serif" }, look)
+            }.getOrDefault(Typeface.DEFAULT)
             isUnderlineText = "underline" in style
             if ("shadow" in style) setShadowLayer(unit, unit / 2, unit / 2, Color.BLACK)
             if ("glow" in style) setShadowLayer(unit * 3, 0f, 0f, color)

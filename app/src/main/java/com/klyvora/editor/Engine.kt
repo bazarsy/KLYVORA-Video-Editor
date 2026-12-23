@@ -23,7 +23,7 @@ data class Clip(
     val fx: String = "", val fxAmount: Float = 0.4f, val fxSpeed: Float = 1f, val image: Boolean = false, val warmth: Float = 0f, val tint: Float = 0f, val trans: String = "",
     val pip: String = "", val pipVideo: Boolean = false, val pipX: Float = 0.72f, val pipY: Float = 0.22f,
     val pipSize: Float = 0.4f, val pipAlpha: Float = 1f,
-    val tSize: Float = 1f, val tX: Float = 0.5f, val tY: Float = 0.8f, val sSize: Float = 1f, val sX: Float = 0.5f, val sY: Float = 0.35f, val zoom: Float = 1f, val panX: Float = 0f, val panY: Float = 0f, val angle: Float = 0f, val crop: Float = 0f, val volume: Float = 1f, val tStyle: String = "", val tAnim: String = "", val sticker: String = "", val motion: String = "", val tColor: Int = 0, val flipV: Boolean = false, val invert: Boolean = false
+    val tSize: Float = 1f, val tX: Float = 0.5f, val tY: Float = 0.8f, val sSize: Float = 1f, val sX: Float = 0.5f, val sY: Float = 0.35f, val zoom: Float = 1f, val panX: Float = 0f, val panY: Float = 0f, val angle: Float = 0f, val crop: Float = 0f, val volume: Float = 1f, val tStyle: String = "", val tAnim: String = "", val sticker: String = "", val motion: String = "", val tColor: Int = 0, val font: String = "", val flipV: Boolean = false, val invert: Boolean = false
 ) {
     fun json() = JSONObject().put("uri", uri).put("duration", duration).put("start", start).put("end", end)
         .put("speed", speed.toDouble()).put("rotation", rotation.toDouble()).put("flip", flip).put("mute", mute)
@@ -43,7 +43,7 @@ data class Clip(
         .put("panY", panY.toDouble())
         .put("angle", angle.toDouble())
         .put("crop", crop.toDouble())
-        .put("volume", volume.toDouble()).put("tStyle", tStyle).put("tAnim", tAnim).put("sticker", sticker).put("motion", motion).put("tColor", tColor).put("flipV", flipV).put("invert", invert)
+        .put("volume", volume.toDouble()).put("tStyle", tStyle).put("tAnim", tAnim).put("sticker", sticker).put("motion", motion).put("tColor", tColor).put("font", font).put("flipV", flipV).put("invert", invert)
 
     fun mediaItem() = if (image) MediaItem.Builder().setUri(Uri.parse(uri)).setImageDurationMs(end - start).build()
         else MediaItem.Builder().setUri(Uri.parse(uri)).setClippingConfiguration(
@@ -124,9 +124,9 @@ fun clipOf(o: JSONObject) = Clip(
     o.optString("tAnim", ""),
     o.optString("sticker", ""),
     o.optString("motion", ""),
-    o.optInt("tColor"),
-    o.optBoolean("flipV"),
-    o.optBoolean("invert")
+    o.optInt("tColor"), font = o.optString("font", ""),
+    flipV = o.optBoolean("flipV"),
+    invert = o.optBoolean("invert")
 )
 
 object Store {
