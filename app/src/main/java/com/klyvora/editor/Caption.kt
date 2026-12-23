@@ -26,7 +26,7 @@ class Caption(private val c: Clip) : BitmapOverlay() {
 
     override fun getBitmap(presentationTimeUs: Long): Bitmap {
         val f = frames ?: Array(2) { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }.also { frames = it }
-        if (drawn && c.tAnim.isEmpty()) return f[turn]
+        if (drawn && c.tAnim.isEmpty() && c.subs.isEmpty()) return f[turn]
         if (start < 0 || presentationTimeUs < start) start = presentationTimeUs
         val time = (presentationTimeUs - start) / 1_000_000f
         turn = 1 - turn
@@ -37,18 +37,22 @@ class Caption(private val c: Clip) : BitmapOverlay() {
             val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = unit * 20 * c.sSize; textAlign = Paint.Align.CENTER }
             canvas.drawText(c.sticker, w * c.sX, h * c.sY, p)
         }
-        if (c.text.isNotBlank()) draw(canvas, time, unit)
+        val now = c.start + (time * 1000).toLong()
+        val line = c.subs.lineSequence().map { it.split("|", limit = 3) }
+            .firstOrNull { it.size == 3 && now >= (it[0].toLongOrNull() ?: 0) && now <= (it[1].toLongOrNull() ?: 0) }?.get(2)
+        val words = if (c.subs.isEmpty()) c.text else line ?: ""
+        if (words.isNotBlank()) draw(canvas, words, time, unit)
         drawn = true
         return f[turn]
     }
 
-    private fun draw(canvas: Canvas, time: Float, unit: Float) {
+    private fun draw(canvas: Canvas, full: String, time: Float, unit: Float) {
         val style = c.tStyle.split(",")
         val p = (time / 0.8f).coerceIn(0f, 1f)
         val text = when (c.tAnim) {
-            "type" -> c.text.take((time * 12).toInt())
-            "words" -> c.text.split(" ").take((time * 3).toInt() + 1).joinToString(" ")
-            else -> c.text
+            "type" -> full.take((time * 12).toInt())
+            "words" -> full.split(" ").take((time * 3).toInt() + 1).joinToString(" ")
+            else -> full
         }
         if (text.isEmpty()) return
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -64,7 +68,7 @@ class Caption(private val c: Clip) : BitmapOverlay() {
             if ("glow" in style) setShadowLayer(unit * 3, 0f, 0f, color)
             if ("gradient" in style) shader = LinearGradient(0f, 0f, w * 0.8f, 0f, color, Color.MAGENTA, Shader.TileMode.MIRROR)
         }
-        val width = minOf((w * 0.9f).toInt(), Layout.getDesiredWidth(c.text, paint).toInt() + 2)
+        val width = minOf((w * 0.9f).toInt(), Layout.getDesiredWidth(full, paint).toInt() + 2)
         fun layout(tp: TextPaint) = StaticLayout.Builder.obtain(text, 0, text.length, tp, width)
             .setAlignment(Layout.Alignment.ALIGN_CENTER).build()
         val block = layout(paint)

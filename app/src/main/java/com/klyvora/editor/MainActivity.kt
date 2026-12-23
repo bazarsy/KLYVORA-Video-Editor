@@ -68,6 +68,36 @@ class Editor(app: Application) : AndroidViewModel(app) {
         music = uri; musicVolume = mv; videoVolume = vv
         project?.let { audio.edit().putString("m_$it", uri).putFloat("mv_$it", mv).putFloat("vv_$it", vv).apply() }
     }
+    val songFrom get() = project?.let { audio.getLong("mf_$it", 0) } ?: 0L
+    val songTo get() = project?.let { audio.getLong("mt_$it", 0) } ?: 0L
+    var songRange by mutableIntStateOf(0); private set
+    fun range(from: Long, to: Long) { project?.let { audio.edit().putLong("mf_$it", from).putLong("mt_$it", to).apply() }; songRange++ }
+    var listening by mutableStateOf(false); private set
+    private fun background(work: () -> () -> Unit) {
+        if (listening) return
+        listening = true; message = t("جارٍ العمل… لا تغلق التطبيق", "Working… keep the app open")
+        kotlin.concurrent.thread {
+            val done = runCatching(work)
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                listening = false; message = done.exceptionOrNull()?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: ""
+                done.getOrNull()?.invoke()
+            }
+        }
+    }
+    fun installModel(uri: Uri) = background { Speech.install(getApplication(), uri); { message = t("تم تثبيت النموذج", "Model installed") } }
+    fun transcribe() {
+        val index = selected
+        val clip = clips.getOrNull(index) ?: return
+        val id = project
+        background {
+            val lines = Speech.transcribe(getApplication(), clip)
+            val apply: () -> Unit = {
+                if (lines.isEmpty()) message = t("لم يتم التعرف على كلام", "No speech found")
+                else if (project == id) commit(clips.map { if (it == clip) it.copy(subs = lines) else it })
+            }
+            apply
+        }
+    }
     fun keep(uri: Uri) = runCatching {
         getApplication<Application>().contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
@@ -124,7 +154,7 @@ class Editor(app: Application) : AndroidViewModel(app) {
                     }
                 }).build()
             progress = 0
-            transformer!!.start(composition(clips, short, ratio, layout, music, musicVolume, videoVolume), file.path)
+            transformer!!.start(composition(clips, short, ratio, layout, music, musicVolume, videoVolume, songFrom, songTo), file.path)
         }.onFailure { progress = null; message = it.message ?: "Error" }
     }
 
@@ -301,9 +331,9 @@ fun Screen(vm: Editor) {
             if (pending > 0) { seekTo(pending); position = pending; pending = 0 } else position = 0
         }
     }
-    val song = remember(vm.music, busy) {
+    val song = remember(vm.music, busy, vm.songRange) {
         if (vm.music.isEmpty() || busy) null else ExoPlayer.Builder(context).build().apply {
-            setMediaItem(androidx.media3.common.MediaItem.fromUri(vm.music)); repeatMode = Player.REPEAT_MODE_ONE; prepare()
+            setMediaItem(songItem(vm.music, vm.songFrom, vm.songTo)); repeatMode = Player.REPEAT_MODE_ONE; prepare()
         }
     }
     DisposableEffect(song) { onDispose { song?.release() } }
@@ -318,7 +348,7 @@ fun Screen(vm: Editor) {
         song?.volume = vm.musicVolume.coerceAtMost(1f); song?.playWhenReady = playing || all
     }
     val musicPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) { vm.keep(uri); vm.sound(uri = uri.toString()) }
+        if (uri != null) { vm.keep(uri); vm.sound(uri = uri.toString()); vm.range(0, 0) }
     }
     val pipPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -335,6 +365,7 @@ fun Screen(vm: Editor) {
             vm.change { it.copy(font = file.path) }
         }.onFailure { vm.message = t("ملف خط غير صالح", "Invalid font file") }
     }
+    val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) vm.installModel(it) }
     var open by remember { mutableStateOf(false) }
     var keepOn by remember { mutableStateOf(ui.getBoolean("keepOn", true)) }
     val view = androidx.compose.ui.platform.LocalView.current
@@ -495,6 +526,18 @@ fun Screen(vm: Editor) {
                     Adjust(t("التشبع", "Saturation"), clip.saturation, -100f..100f) { x -> vm.change { it.copy(saturation = x) } }
                 }
                 5 -> {
+                    if (!clip.image) Line {
+                        Tool("🗣", t("كتابة تلقائية", "Auto captions"), clip.subs.isNotEmpty()) {
+                            if (Speech.model(context) == null) modelPicker.launch(arrayOf("application/zip")) else vm.transcribe()
+                        }
+                        Tool("📦", t("نموذج اللغة", "Model")) { modelPicker.launch(arrayOf("application/zip")) }
+                        if (clip.subs.isNotEmpty()) Tool("🗑", t("حذف", "Remove")) { vm.change { it.copy(subs = "") } }
+                    }
+                    if (clip.subs.isNotEmpty()) {
+                        var edit by remember(clip.subs) { mutableStateOf(clip.subs) }
+                        OutlinedTextField(edit, { edit = it }, Modifier.fillMaxWidth(), label = { Text("start|end|text") })
+                        Button({ vm.change { it.copy(subs = edit) } }) { Text(t("حفظ التصحيح", "Save fixes")) }
+                    }
                     var text by remember(clip.text) { mutableStateOf(clip.text) }
                     OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text(t("النص", "Text")) })
                     Button({ vm.change { it.copy(text = text) } }) { Text(t("تطبيق", "Apply")) }
@@ -538,6 +581,21 @@ fun Screen(vm: Editor) {
                         Tool("🎬", t("صوت من فيديو", "From video")) { musicPicker.launch(arrayOf("video/*")) }
                         if (vm.music.isNotEmpty()) Tool("🗑", t("حذف", "Remove")) { vm.sound(uri = "") }
                         Tool("🔇", t("كتم المقطع", "Mute"), clip.mute) { vm.change { it.copy(mute = !it.mute) } }
+                    }
+                    if (vm.music.isNotEmpty()) {
+                        val length = remember(vm.music) {
+                            val r = MediaMetadataRetriever()
+                            runCatching { r.setDataSource(context, Uri.parse(vm.music))
+                                r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toFloat() }
+                                .also { r.release() }.getOrDefault(1f).coerceAtLeast(1f)
+                        }
+                        var part by remember(vm.music, vm.songRange) {
+                            mutableStateOf(vm.songFrom.toFloat()..(if (vm.songTo > 0) vm.songTo.toFloat() else length))
+                        }
+                        Text(t("الجزء المطلوب", "Selected part") + ": %.1f – %.1f s".format(part.start / 1000, part.endInclusive / 1000), fontSize = 12.sp)
+                        RangeSlider(part, { part = it }, valueRange = 0f..length, onValueChangeFinished = {
+                            if (part.endInclusive - part.start >= 500f) vm.range(part.start.toLong(), part.endInclusive.toLong())
+                        })
                     }
                     Adjust(t("صوت الموسيقى", "Music volume"), vm.musicVolume, 0f..1f) { vm.sound(mv = it) }
                     Adjust(t("صوت الفيديو", "Video volume"), vm.videoVolume, 0f..2f) { vm.sound(vv = it) }

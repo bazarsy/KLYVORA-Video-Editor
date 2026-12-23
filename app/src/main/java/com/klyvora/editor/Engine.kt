@@ -23,7 +23,7 @@ data class Clip(
     val fx: String = "", val fxAmount: Float = 0.4f, val fxSpeed: Float = 1f, val image: Boolean = false, val warmth: Float = 0f, val tint: Float = 0f, val trans: String = "",
     val pip: String = "", val pipVideo: Boolean = false, val pipX: Float = 0.72f, val pipY: Float = 0.22f,
     val pipSize: Float = 0.4f, val pipAlpha: Float = 1f,
-    val tSize: Float = 1f, val tX: Float = 0.5f, val tY: Float = 0.8f, val sSize: Float = 1f, val sX: Float = 0.5f, val sY: Float = 0.35f, val zoom: Float = 1f, val panX: Float = 0f, val panY: Float = 0f, val angle: Float = 0f, val crop: Float = 0f, val volume: Float = 1f, val tStyle: String = "", val tAnim: String = "", val sticker: String = "", val motion: String = "", val tColor: Int = 0, val font: String = "", val flipV: Boolean = false, val invert: Boolean = false
+    val tSize: Float = 1f, val tX: Float = 0.5f, val tY: Float = 0.8f, val sSize: Float = 1f, val sX: Float = 0.5f, val sY: Float = 0.35f, val zoom: Float = 1f, val panX: Float = 0f, val panY: Float = 0f, val angle: Float = 0f, val crop: Float = 0f, val volume: Float = 1f, val tStyle: String = "", val tAnim: String = "", val sticker: String = "", val motion: String = "", val tColor: Int = 0, val font: String = "", val subs: String = "", val flipV: Boolean = false, val invert: Boolean = false
 ) {
     fun json() = JSONObject().put("uri", uri).put("duration", duration).put("start", start).put("end", end)
         .put("speed", speed.toDouble()).put("rotation", rotation.toDouble()).put("flip", flip).put("mute", mute)
@@ -43,7 +43,7 @@ data class Clip(
         .put("panY", panY.toDouble())
         .put("angle", angle.toDouble())
         .put("crop", crop.toDouble())
-        .put("volume", volume.toDouble()).put("tStyle", tStyle).put("tAnim", tAnim).put("sticker", sticker).put("motion", motion).put("tColor", tColor).put("font", font).put("flipV", flipV).put("invert", invert)
+        .put("volume", volume.toDouble()).put("tStyle", tStyle).put("tAnim", tAnim).put("sticker", sticker).put("motion", motion).put("tColor", tColor).put("font", font).put("subs", subs).put("flipV", flipV).put("invert", invert)
 
     fun mediaItem() = if (image) MediaItem.Builder().setUri(Uri.parse(uri)).setImageDurationMs(end - start).build()
         else MediaItem.Builder().setUri(Uri.parse(uri)).setClippingConfiguration(
@@ -95,7 +95,7 @@ data class Clip(
     fun pipEffect(): Effect? = if (pip.isEmpty()) null
         else OverlayEffect(ImmutableList.of<TextureOverlay>(Pip(this)))
 
-    fun textEffect(): Effect? = if (text.isBlank() && sticker.isEmpty()) null
+    fun textEffect(): Effect? = if (text.isBlank() && sticker.isEmpty() && subs.isEmpty()) null
         else OverlayEffect(ImmutableList.of<TextureOverlay>(Caption(this)))
 }
 
@@ -124,7 +124,7 @@ fun clipOf(o: JSONObject) = Clip(
     o.optString("tAnim", ""),
     o.optString("sticker", ""),
     o.optString("motion", ""),
-    o.optInt("tColor"), font = o.optString("font", ""),
+    o.optInt("tColor"), font = o.optString("font", ""), subs = o.optString("subs", ""),
     flipV = o.optBoolean("flipV"),
     invert = o.optBoolean("invert")
 )
@@ -145,7 +145,7 @@ val RATIOS = listOf("9:16" to 9f / 16, "16:9" to 16f / 9, "1:1" to 1f, "4:5" to 
 val LAYOUTS = listOf(Presentation.LAYOUT_SCALE_TO_FIT, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP, Presentation.LAYOUT_STRETCH_TO_FIT)
 
 fun composition(clips: List<Clip>, short: Int, ratio: Float, layout: Int,
-    music: String = "", musicVolume: Float = 0.6f, videoVolume: Float = 1f): Composition {
+    music: String = "", musicVolume: Float = 0.6f, videoVolume: Float = 1f, musicFrom: Long = 0, musicTo: Long = 0): Composition {
     val width = if (ratio < 1f) short else (short * ratio).toInt() / 2 * 2
     val height = if (ratio < 1f) (short / ratio).toInt() / 2 * 2 else short
     val items = clips.map { c ->
@@ -167,7 +167,11 @@ fun composition(clips: List<Clip>, short: Int, ratio: Float, layout: Int,
     }
     val sequences = mutableListOf(EditedMediaItemSequence(items))
     if (music.isNotEmpty()) sequences += EditedMediaItemSequence(listOf(
-        EditedMediaItem.Builder(MediaItem.fromUri(Uri.parse(music))).setRemoveVideo(true)
+        EditedMediaItem.Builder(songItem(music, musicFrom, musicTo)).setRemoveVideo(true)
             .setEffects(Effects(listOf(gain(musicVolume)), emptyList())).build()), true)
     return Composition.Builder(sequences[0], *sequences.drop(1).toTypedArray()).experimentalSetForceAudioTrack(true).build()
 }
+
+fun songItem(uri: String, from: Long, to: Long) = MediaItem.Builder().setUri(Uri.parse(uri)).setClippingConfiguration(
+    MediaItem.ClippingConfiguration.Builder().setStartPositionMs(from)
+        .setEndPositionMs(if (to > from) to else androidx.media3.common.C.TIME_END_OF_SOURCE).build()).build()
