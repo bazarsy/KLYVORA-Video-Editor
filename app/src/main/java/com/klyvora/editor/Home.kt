@@ -41,7 +41,10 @@ fun App(vm: Editor) {
     val context = LocalContext.current
     remember { lang = context.getSharedPreferences("ui", Context.MODE_PRIVATE).getString("lang", "") ?: "" }
     val direction = if (lang == "en") LayoutDirection.Ltr else LayoutDirection.Rtl
-    CompositionLocalProvider(LocalLayoutDirection provides direction) {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val width = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val scaled = androidx.compose.ui.unit.Density(density.density * (width / 390f).coerceIn(0.82f, 1f), density.fontScale.coerceAtMost(1.1f))
+    CompositionLocalProvider(LocalLayoutDirection provides direction, androidx.compose.ui.platform.LocalDensity provides scaled) {
         when {
             lang.isEmpty() -> Welcome()
             vm.project == null -> Projects(vm)

@@ -52,7 +52,23 @@ class Editor(app: Application) : AndroidViewModel(app) {
     var clips by mutableStateOf(emptyList<Clip>()); private set
     var project by mutableStateOf<String?>(null); private set
     fun open(id: String) {
-        clips = Store.load(getApplication(), id); undo.clear(); redo.clear(); selected = 0; message = ""; result = null; project = id
+        clips = Store.load(getApplication(), id); undo.clear(); redo.clear(); selected = 0; message = ""; result = null; project = id; loadSound(id)
+    }
+    private val ui = app.getSharedPreferences("ui", Context.MODE_PRIVATE)
+    private val audio = app.getSharedPreferences("project", Context.MODE_PRIVATE)
+    var music by mutableStateOf(""); private set
+    var musicVolume by mutableFloatStateOf(0.6f); private set
+    var videoVolume by mutableFloatStateOf(1f); private set
+    fun loadSound(id: String) {
+        music = audio.getString("m_$id", "") ?: ""
+        musicVolume = audio.getFloat("mv_$id", 0.6f); videoVolume = audio.getFloat("vv_$id", 1f)
+    }
+    fun sound(uri: String = music, mv: Float = musicVolume, vv: Float = videoVolume) {
+        music = uri; musicVolume = mv; videoVolume = vv
+        project?.let { audio.edit().putString("m_$it", uri).putFloat("mv_$it", mv).putFloat("vv_$it", vv).apply() }
+    }
+    fun keep(uri: Uri) = runCatching {
+        getApplication<Application>().contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     fun close() { if (progress == null) project = null }
     var selected by mutableIntStateOf(0)
@@ -78,7 +94,7 @@ class Editor(app: Application) : AndroidViewModel(app) {
         val added = uris.mapNotNull { uri -> runCatching {
             runCatching { app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             if (app.contentResolver.getType(uri)?.startsWith("image") == true)
-                return@runCatching Clip(uri.toString(), 10000, end = 3000, image = true)
+                return@runCatching Clip(uri.toString(), 10000, end = ui.getInt("imgSec", 3) * 1000L, image = true)
             val r = MediaMetadataRetriever()
             try {
                 r.setDataSource(app, uri)
@@ -103,7 +119,7 @@ class Editor(app: Application) : AndroidViewModel(app) {
                     }
                 }).build()
             progress = 0
-            transformer!!.start(composition(clips, short, ratio, layout), file.path)
+            transformer!!.start(composition(clips, short, ratio, layout, music, musicVolume, videoVolume), file.path)
         }.onFailure { progress = null; message = it.message ?: "Error" }
     }
 
@@ -133,6 +149,8 @@ class MainActivity : ComponentActivity() {
     private val vm: Editor by viewModels()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        appContext = applicationContext
+        accent = getSharedPreferences("ui", Context.MODE_PRIVATE).getInt("accent", 0)
         setContent {
             MaterialTheme(darkColorScheme(primary = Color(0xFF8B5CF6), secondary = Color(0xFF38BDF8),
                 background = Color.Black, surface = Color.Black)) {
@@ -143,7 +161,10 @@ class MainActivity : ComponentActivity() {
 }
 
 val Panel = Color(0xFF17142A)
-val Glow = Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFFDB2777), Color(0xFF06B6D4)))
+var accent by mutableIntStateOf(0)
+val PALETTES = listOf(listOf(0xFF7C3AED, 0xFFDB2777, 0xFF06B6D4), listOf(0xFFF59E0B, 0xFFEF4444, 0xFFDB2777),
+    listOf(0xFF10B981, 0xFF06B6D4, 0xFF3B82F6), listOf(0xFFB45309, 0xFFF5C451, 0xFFB45309))
+val Glow: Brush get() = Brush.linearGradient(PALETTES[accent.coerceIn(0, 3)].map { Color(it) })
 val Night = Brush.verticalGradient(listOf(Color(0xFF140B2E), Color(0xFF05050A), Color(0xFF05050A)))
 
 @Composable
@@ -182,7 +203,7 @@ fun Thumb(c: Clip, on: Boolean, onTrim: ((Long, Long) -> Unit)? = null, onClick:
             }.also { r.release() }.getOrNull()
         }
     }
-    Box(Modifier.width(((to - from) / c.speed / 40).coerceIn(72f, 600f).dp).height(56.dp)
+    Box(Modifier.width(((to - from) / c.speed / 40).coerceIn(72f, 600f).dp).height(52.dp)
         .clip(RoundedCornerShape(8.dp)).background(Panel)
         .border(2.dp, if (on) Color.White else Color.Transparent, RoundedCornerShape(8.dp)).clickable(onClick = onClick)) {
         image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
@@ -232,10 +253,10 @@ fun Screen(vm: Editor) {
     val context = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { vm.import(it) }
     val add = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
-    var short by remember { mutableIntStateOf(720) }
     val ui = remember { context.getSharedPreferences("ui", Context.MODE_PRIVATE) }
     var ratio by remember { mutableIntStateOf(ui.getInt("ratio", 0)) }
     var fit by remember { mutableIntStateOf(ui.getInt("fit", 0)) }
+    var short by remember { mutableIntStateOf(ui.getInt("quality", 720)) }
     var tab by remember { mutableIntStateOf(0) }
     var position by remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(false) }
@@ -243,14 +264,36 @@ fun Screen(vm: Editor) {
     var all by remember { mutableStateOf(false) }
     fun next() { if (vm.selected < vm.clips.lastIndex) vm.selected++ else all = false }
     val busy = vm.progress != null
-    val player = remember(clip, busy, ratio, fit, all, vm.selected) {
+    val player = remember(clip, busy, ratio, fit, all, vm.selected, vm.videoVolume) {
         if (clip == null || busy || clip.image) null else ExoPlayer.Builder(context).build().apply {
-            setVideoEffects(clip.videoEffects() + androidx.media3.effect.Presentation.createForAspectRatio(RATIOS[ratio].second, LAYOUTS[fit]) + listOfNotNull(transition(clip.trans, RATIOS[ratio].second, 1f * clip.speed), clip.fxEffect(), clip.textEffect()))
+            setVideoEffects(clip.videoEffects() + androidx.media3.effect.Presentation.createForAspectRatio(RATIOS[ratio].second, LAYOUTS[fit]) + listOfNotNull(transition(clip.trans, RATIOS[ratio].second, 1f * clip.speed), clip.fxEffect(), clip.pipEffect(), clip.textEffect()))
             setMediaItem(clip.mediaItem()); setPlaybackSpeed(clip.speed)
             repeatMode = if (all) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
-            volume = if (clip.mute) 0f else 1f; prepare(); playWhenReady = true
+            volume = if (clip.mute) 0f else vm.videoVolume.coerceAtMost(1f); prepare(); playWhenReady = ui.getBoolean("auto", true) || all
         }
     }
+    val song = remember(vm.music, busy) {
+        if (vm.music.isEmpty() || busy) null else ExoPlayer.Builder(context).build().apply {
+            setMediaItem(androidx.media3.common.MediaItem.fromUri(vm.music)); repeatMode = Player.REPEAT_MODE_ONE; prepare()
+        }
+    }
+    DisposableEffect(song) { onDispose { song?.release() } }
+    LaunchedEffect(song, playing, all, vm.musicVolume) {
+        song?.volume = vm.musicVolume.coerceAtMost(1f); song?.playWhenReady = playing || all
+    }
+    val musicPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) { vm.keep(uri); vm.sound(uri = uri.toString()) }
+    }
+    val pipPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            vm.keep(uri)
+            val isVideo = context.contentResolver.getType(uri)?.startsWith("video") == true
+            vm.change { it.copy(pip = uri.toString(), pipVideo = isVideo) }
+        }
+    }
+    var keepOn by remember { mutableStateOf(ui.getBoolean("keepOn", true)) }
+    val view = androidx.compose.ui.platform.LocalView.current
+    LaunchedEffect(keepOn) { view.keepScreenOn = keepOn }
     DisposableEffect(player) {
         player?.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) { if (all && playbackState == Player.STATE_ENDED) next() }
@@ -263,12 +306,12 @@ fun Screen(vm: Editor) {
     val activity = context as ComponentActivity
     DisposableEffect(player) {
         val o = androidx.lifecycle.LifecycleEventObserver { _, e ->
-            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) player?.pause()
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) { all = false; player?.pause(); song?.pause() }
         }
         activity.lifecycle.addObserver(o); onDispose { activity.lifecycle.removeObserver(o) }
     }
 
-    Column(Modifier.fillMaxSize().background(Night).systemBarsPadding().padding(10.dp), Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxSize().background(Night).systemBarsPadding().imePadding().padding(8.dp), Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton({ vm.close() }, enabled = !busy) { Text("⌂", fontSize = 22.sp) }
             Column(Modifier.weight(1f)) {
@@ -322,7 +365,8 @@ fun Screen(vm: Editor) {
                 Tool("＋", t("إضافة", "Add")) { add() }
             }
         }
-        Column(Modifier.fillMaxWidth().height(150.dp).verticalScroll(rememberScrollState())) {
+        Column(Modifier.fillMaxWidth().height((androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.19f).coerceIn(96f, 180f).dp)
+            .clip(RoundedCornerShape(18.dp)).background(Color(0x14FFFFFF)).padding(8.dp).verticalScroll(rememberScrollState())) {
             when (tab) {
                 0 -> {
                     Line {
@@ -369,12 +413,33 @@ fun Screen(vm: Editor) {
                     OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text(t("النص", "Text")) })
                     Button({ vm.change { it.copy(text = text) } }) { Text(t("تطبيق", "Apply")) }
                 }
-                7 -> {
+                8 -> {
                     Line {
                         Tool("⊘", t("بدون", "None"), clip.trans == "") { vm.change { it.copy(trans = "") } }
                         TRANSITIONS.forEach { (id, icon) -> Tool(icon, id, clip.trans == id) { vm.change { it.copy(trans = id) } } }
                     }
                     Button({ vm.commit(vm.clips.map { it.copy(trans = clip.trans) }) }) { Text(t("طبّق على الكل", "Apply to all")) }
+                }
+                9 -> {
+                    Line {
+                        Tool("🎵", t("إضافة", "Add")) { musicPicker.launch(arrayOf("audio/*")) }
+                        if (vm.music.isNotEmpty()) Tool("🗑", t("حذف", "Remove")) { vm.sound(uri = "") }
+                        Tool("🔇", t("كتم المقطع", "Mute"), clip.mute) { vm.change { it.copy(mute = !it.mute) } }
+                    }
+                    Adjust(t("صوت الموسيقى", "Music volume"), vm.musicVolume, 0f..1f) { vm.sound(mv = it) }
+                    Adjust(t("صوت الفيديو", "Video volume"), vm.videoVolume, 0f..2f) { vm.sound(vv = it) }
+                }
+                10 -> {
+                    Line {
+                        Tool("＋", t("فيديو/صورة", "Add")) { pipPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
+                        if (clip.pip.isNotEmpty()) Tool("🗑", t("حذف", "Remove")) { vm.change { it.copy(pip = "") } }
+                    }
+                    if (clip.pip.isNotEmpty()) {
+                        Adjust(t("الحجم", "Size"), clip.pipSize, 0.1f..1f) { x -> vm.change { it.copy(pipSize = x) } }
+                        Adjust(t("أفقي", "Horizontal"), clip.pipX, 0f..1f) { x -> vm.change { it.copy(pipX = x) } }
+                        Adjust(t("عمودي", "Vertical"), clip.pipY, 0f..1f) { x -> vm.change { it.copy(pipY = x) } }
+                        Adjust(t("الشفافية", "Opacity"), clip.pipAlpha, 0.1f..1f) { x -> vm.change { it.copy(pipAlpha = x) } }
+                    }
                 }
                 6 -> {
                     Line { RATIOS.forEachIndexed { i, r -> Tool("▭", r.first, ratio == i) { ratio = i; ui.edit().putInt("ratio", i).apply() } } }
@@ -386,8 +451,19 @@ fun Screen(vm: Editor) {
                 }
                 else -> {
                     Line {
-                        listOf(480, 720, 1080).forEach { q -> Tool("▣", "${q}p", short == q) { short = q } }
+                        listOf(480, 720, 1080).forEach { q -> Tool("▣", "${q}p", short == q) { short = q; ui.edit().putInt("quality", q).apply() } }
                         Tool("🌐", if (lang == "ar") "English" else "العربية") { setLang(context, if (lang == "ar") "en" else "ar") }
+                    }
+                    var seconds by remember { mutableIntStateOf(ui.getInt("imgSec", 3)) }
+                    var auto by remember { mutableStateOf(ui.getBoolean("auto", true)) }
+                    Text(t("لون التطبيق", "App color"), fontSize = 12.sp)
+                    Line { listOf("🟣", "🟠", "🟢", "🟡").forEachIndexed { i, icon ->
+                        Tool(icon, "${i + 1}", accent == i) { accent = i; ui.edit().putInt("accent", i).apply() } } }
+                    Text(t("مدة الصورة الجديدة", "New photo duration"), fontSize = 12.sp)
+                    Line { listOf(2, 3, 5, 8).forEach { n -> Tool("⏲", "${n}s", seconds == n) { seconds = n; ui.edit().putInt("imgSec", n).apply() } } }
+                    Line {
+                        Tool("▶", t("تشغيل تلقائي", "Autoplay"), auto) { auto = !auto; ui.edit().putBoolean("auto", auto).apply() }
+                        Tool("☀", t("إبقاء الشاشة", "Keep on"), keepOn) { keepOn = !keepOn; ui.edit().putBoolean("keepOn", keepOn).apply() }
                     }
                     Text("KLYVORA Video Editor — Created by Hamza Amer Hashem (حمزة عامر هاشم) — Free & Offline", fontSize = 11.sp)
                 }
@@ -397,7 +473,9 @@ fun Screen(vm: Editor) {
             listOf("✂" to t("تحرير", "Edit"), "✨" to t("مؤثرات", "Effects"), "◐" to t("فلاتر", "Filters"),
                 "⏱" to t("السرعة", "Speed"), "🎚" to t("الألوان", "Adjust"), "T" to t("النص", "Text"),
                 "▭" to t("المقاس", "Canvas"), "⚙" to t("الإعدادات", "Settings")).forEachIndexed { i, (icon, name) -> Tool(icon, name, tab == i) { tab = i } }
-            Tool("🔀", t("انتقالات", "Transitions"), tab == 7) { tab = 7 }
+            Tool("🔀", t("انتقالات", "Transitions"), tab == 8) { tab = 8 }
+            Tool("🎵", t("الصوت", "Audio"), tab == 9) { tab = 9 }
+            Tool("🖼", t("تركيب", "Overlay"), tab == 10) { tab = 10 }
         } }
     }
 }
